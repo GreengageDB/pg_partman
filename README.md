@@ -31,7 +31,7 @@ INSTALLATION
 ------------
 Requirement:
 
- * PostgreSQL >= 14
+ * Greengage 7
 
 Recommended:
 
