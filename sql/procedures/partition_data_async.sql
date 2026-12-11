@@ -41,6 +41,7 @@ v_temp_batch_min_timestamp          timestamptz;
 v_temp_count                        int;
 v_temp_exists                       text;
 v_temp_storage_table                text;
+v_format                            text;
 
 BEGIN
 
@@ -179,18 +180,23 @@ IF v_control_type = 'time' THEN
                 WHILE v_temp_batch_min_timestamp IS NOT NULL
                 LOOP
                     -- start batch transaction to move data from temp to real child table
-                        v_sql := pg_catalog.format('WITH partition_data AS (
-                                DELETE FROM %1$s WHERE %2$s >= %3$L AND %2$s < %4$L RETURNING *)
-                            INSERT INTO %5$I.%6$I (%7$s) SELECT %7$s FROM partition_data'
-                            , v_temp_storage_table
-                            , v_partition_expression
-                            , v_temp_batch_min_timestamp
-                            , v_temp_batch_min_timestamp + p_interval::interval
-                            , v_target_child_schemaname
-                            , v_target_child_tablename
-                            , v_column_list_filtered);
+                    v_filter := format('%1$s >= %2$L AND %1$s < %3$L'
+                        , v_partition_expression
+                        , v_temp_batch_min_timestamp
+                        , v_temp_batch_min_timestamp + p_interval::interval);
+
+                    v_sql := format('DELETE FROM %1$s where
+                        (select * from @extschema@.__copy_table(''%1$s'', ''%2$I.%3$I'', ''%4$s'', %5$s)) and %6$s'
+                        , v_temp_storage_table
+                        , v_target_child_schemaname
+                        , v_target_child_tablename
+                        , v_column_list_filtered
+                        , quote_literal(v_filter)
+                        , v_filter);
+
                     RAISE DEBUG 'partition_data_async | move data from temp to real child: %', v_sql;
                     EXECUTE v_sql;
+
                     v_loop_count := v_loop_count + 1;
                     COMMIT; -- end batch transaction to move data from temp to real child table
 
@@ -243,16 +249,20 @@ IF v_control_type = 'time' THEN
             END IF;
 
             -- start batch transaction to move data from default to temp
-            EXECUTE pg_catalog.format('WITH partition_data AS (
-                DELETE FROM %1$I.%2$I WHERE %3$s >= %4$L AND %3$s < %5$L RETURNING *)
-            INSERT INTO %6$s (%7$s) SELECT %7$s FROM partition_data'
-                , v_default_schemaname
-                , v_default_tablename
+            v_filter := format('%1$s >= %2$L AND %1$s < %3$L'
                 , v_partition_expression
                 , v_default_batch_min_timestamp
-                , v_default_batch_max_timestamp
+                , v_default_batch_max_timestamp);
+
+            EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
+                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I'', ''%4$s'', %5$s)) and %6$s'
+                , v_default_schemaname
+                , v_default_tablename
                 , v_temp_storage_table
-                , v_column_list_filtered);
+                , v_column_list_filtered
+                , v_filter
+                , quote_literal(v_filter));
+
             COMMIT; -- end batch transaction to move data from default to temp
 
             v_loop_count := v_loop_count + 1;

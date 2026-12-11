@@ -63,6 +63,7 @@ v_time_encoder_safe             text;
 v_total                         bigint := 0;
 v_trig_name                     text;
 v_undo_count                    int := 0;
+v_filter                        text;
 
 BEGIN
 /*
@@ -333,28 +334,35 @@ LOOP
 
             -- Get everything from the current child minimum up to the multiples of the given interval
             IF v_control_type = 'time' OR (v_control_type = 'id' AND v_epoch <> 'none') THEN
-                EXECUTE format('WITH move_data AS (
-                                        DELETE FROM %I.%I WHERE %s <= %L RETURNING %s )
-                                    INSERT INTO %I.%I (%5$s) SELECT %5$s FROM move_data'
-                    , v_parent_schema
-                    , v_child_table
+                v_filter := format('%1$s <= %2$L'
                     , v_partition_expression
-                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count)
-                    , v_column_list
-                    , v_target_schema
-                    , v_target_tablename);
-            ELSIF (v_control_type IN ('text', 'uuid')) THEN
-                EXECUTE format('WITH move_data AS (
-                                        DELETE FROM %I.%I WHERE %s <= %s(%L) RETURNING %s )
-                                    INSERT INTO %I.%I (%6$s) SELECT %6$s FROM move_data'
+                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
+
+                EXECUTE format('DELETE FROM %1$I.%2$I WHERE
+                    (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s)) and %7$s'
                     , v_parent_schema
                     , v_child_table
+                    , v_target_schema
+                    , v_target_tablename
+                    , v_column_list
+                    , quote_literal(v_filter)
+                    , v_filter);
+
+            ELSIF (v_control_type IN ('text', 'uuid')) THEN
+                v_filter := format('%1$s <= %2$s(%3$L)'
                     , v_partition_expression
                     , v_time_encoder_safe
-                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count)
-                    , v_column_list
+                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
+
+                EXECUTE format('DELETE FROM %1$I.%2$I WHERE
+                    (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s)) and %7$s'
+                    , v_parent_schema
+                    , v_child_table
                     , v_target_schema
-                    , v_target_tablename);
+                    , v_target_tablename
+                    , v_column_list
+                    , quote_literal(v_filter)
+                    , v_filter);
             END IF;
 
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
@@ -405,16 +413,19 @@ LOOP
             END IF;
 
             -- Get everything from the current child minimum up to the multiples of the given interval
-            EXECUTE format('WITH move_data AS (
-                                    DELETE FROM %I.%I WHERE %s <= %L RETURNING %s)
-                                  INSERT INTO %I.%I (%5$s) SELECT %5$s FROM move_data'
+            v_filter := format('%1$s <= %2$L'
+                , v_partition_expression
+                , v_child_min_id + (v_batch_interval_id * v_inner_loop_count));
+
+            EXECUTE format('DELETE FROM %1$I.%2$I WHERE
+                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s)) and %7$s'
                 , v_parent_schema
                 , v_child_table
-                , v_partition_expression
-                , v_child_min_id + (v_batch_interval_id * v_inner_loop_count)
-                , v_column_list
                 , v_target_schema
-                , v_target_tablename);
+                , v_target_tablename
+                , v_column_list
+                , quote_literal(v_filter)
+                , v_filter);
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
             v_total := v_total + v_rowcount;
             v_child_loop_total := v_child_loop_total + v_rowcount;

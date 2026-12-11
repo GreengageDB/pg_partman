@@ -52,6 +52,7 @@ v_time_decoder              text;
 v_time_decoder_safe         text;
 v_time_encoder              text;
 v_total_rows                bigint := 0;
+v_filter                    text;
 
 BEGIN
 /*
@@ -334,53 +335,56 @@ FOR i IN 1..p_batch_count LOOP
 
         -- Infinity only needs to be of concern when being removed from the default
 
-            v_sql := format('DELETE FROM %1$I.%2$I WHERE %3$s >= %4$L AND %3$s < %5$L RETURNING *'
-                , v_source_schemaname
-                , v_source_tablename
+            v_filter := format('%1$s >= %2$L AND %1$s < %3$L'
                 , v_decoded_col
                 , v_min_partition_timestamp
                 , v_max_partition_timestamp);
-            v_sql := format('WITH partition_data AS (%s) INSERT INTO %2$s (%3$s) SELECT %3$s FROM partition_data'
-                , v_sql
-                , v_temp_storage_table
-                , v_column_list_full);
 
-            EXECUTE v_sql;
+            EXECUTE format('DELETE FROM %1$I.%2$I where
+                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$s'', ''%4$s'', %5$s)) and %6$s'
+                , v_source_schemaname
+                , v_source_tablename
+                , v_temp_storage_table
+                , v_column_list_full
+                , quote_literal(v_filter)
+                , v_filter);
 
             -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_time(p_parent_table, v_partition_timestamp);
 
-        EXECUTE format('WITH partition_data AS (
-                DELETE FROM %s RETURNING *)
-            INSERT INTO %I.%I (%4$s) %5$s SELECT %4$s FROM partition_data'
+        EXECUTE format('DELETE FROM %1$s where 
+            (select * from @extschema@.__copy_table(''%1$s'', ''%2$I.%3$I'', ''%4$s'', NULL, ''%5$s''))'
             , v_temp_storage_table
             , v_parent_schemaname
             , v_current_partition_name
             , v_column_list_filtered
             , v_override_statement);
 
+        GET DIAGNOSTICS v_rowcount = ROW_COUNT;
+--         EXECUTE format('TRUNCATE %s', v_temp_storage_table);
     ELSE
 
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_time(p_parent_table, v_partition_timestamp);
 
-            v_sql := format('WITH partition_data AS (
-                                DELETE FROM ONLY %I.%I WHERE %3$s >= %L AND %3$s < %5$L RETURNING *)
-                             INSERT INTO %6$I.%7$I (%8$s) %9$s SELECT %8$s FROM partition_data'
-                                , v_source_schemaname
-                                , v_source_tablename
-                                , v_decoded_col
-                                , v_min_partition_timestamp
-                                , v_max_partition_timestamp
-                                , v_parent_schemaname
-                                , v_current_partition_name
-                                , v_column_list_filtered
-                                , v_override_statement);
-            EXECUTE v_sql;
+        v_filter := format('%1$s >= %2$L AND %1$s < %3$L'
+            , v_decoded_col
+            , v_min_partition_timestamp
+            , v_max_partition_timestamp);
 
+        EXECUTE format('DELETE FROM ONLY %1$I.%2$I WHERE
+            (select * from @extschema@.__copy_table(''ONLY %1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s, ''%7$s'')) and %8$s'
+            , v_source_schemaname
+            , v_source_tablename
+            , v_parent_schemaname
+            , v_current_partition_name
+            , v_column_list_filtered
+            , quote_literal(v_filter)
+            , v_override_statement
+            , v_filter);
+            GET DIAGNOSTICS v_rowcount = ROW_COUNT;
     END IF;
 
-    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
     v_total_rows := v_total_rows + v_rowcount;
     IF v_rowcount = 0 THEN
         EXIT;

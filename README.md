@@ -26,12 +26,13 @@ The following list of files is found in the [doc](doc) folder of the pg_partman 
 | [migrate_to_declarative.md](doc/migrate_to_declarative.md)        | How to migrate from trigger-based partitioning to declarative partitioning.   |
 | [pg_partman_5.0.1_upgrade.md](doc/pg_partman_5.0.1_upgrade.md)    | If pg_partman is being upgraded to version 5.x from any prior version, special considerations may need to be made. Please carefully review this document before performing any upgrades to 5.x or higher.                                      |
 | [fix_missing_procedures.md](doc/fix_missing_procedures.md)        | If pg_partman had been installed prior to PostgreSQL 11 and upgraded since then, it may be missing procedures. This document outlines how to restore those procedures and preserve the current configuration.                                  |
+| [greengage_notes.md](doc/greengage_notes.md)                      | Information about Greengage's specific setups and test running.               |
 
 INSTALLATION
 ------------
 Requirement:
 
- * PostgreSQL >= 14
+ * Greengage 7
 
 Recommended:
 

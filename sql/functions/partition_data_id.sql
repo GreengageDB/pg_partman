@@ -40,6 +40,7 @@ v_source_tablename          text;
 v_sql                       text;
 v_start_control             bigint;
 v_total_rows                bigint := 0;
+v_filter                    text;
 
 BEGIN
     /*
@@ -216,45 +217,46 @@ FOR i IN 1..p_batch_count LOOP
         -- Must use full column list here since the temp table cannot have generated/identity values for defaults.
         --      This allows for all scenarios where some people may want newly generated values and others may not.
         --      Those that want them are handled by the filtered column list when moving to the real table
-        EXECUTE format('WITH partition_data AS (
-                DELETE FROM %1$I.%2$I WHERE %3$I >= %4$s AND %3$I < %5$s RETURNING *)
-            INSERT INTO partman_temp_data_storage (%6$s) SELECT %6$s FROM partition_data'
-            , v_source_schemaname
-            , v_source_tablename
+        v_filter := format('%1$I >= %2$s AND %1$I < %3$s'
             , v_control
             , v_min_partition_id
-            , v_max_partition_id
-            , v_column_list_full);
+            , v_max_partition_id);
+
+        EXECUTE format('DELETE FROM %1$I.%2$I WHERE
+            (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''partman_temp_data_storage'', ''%3$s'', %4$s)) and %5$s'
+            , v_source_schemaname
+            , v_source_tablename
+            , v_column_list_full
+            , quote_literal(v_filter)
+            , v_filter);
 
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_id(p_parent_table, v_partition_id);
-
-        EXECUTE format('WITH partition_data AS (
-                DELETE FROM partman_temp_data_storage RETURNING *)
-            INSERT INTO %1$I.%2$I (%3$s) %4$s SELECT %3$s FROM partition_data'
+        EXECUTE format('DELETE FROM partman_temp_data_storage where
+            (select * from @extschema@.__copy_table('partman_temp_data_storage', ''%1$I.%2$I'', ''%3$s'', NULL, ''%4$s''))'
             , v_parent_schemaname
             , v_current_partition_name
             , v_column_list_filtered
             , v_override_statement);
-
     ELSE
 
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_id(p_parent_table, v_partition_id);
-
-        EXECUTE format('WITH partition_data AS (
-                DELETE FROM ONLY %1$I.%2$I WHERE %3$I >= %4$s AND %3$I < %5$s RETURNING *)
-            INSERT INTO %6$I.%7$I (%8$s) %9$s SELECT %8$s FROM partition_data'
-            , v_source_schemaname
-            , v_source_tablename
+        v_filter := format('%1$I >= %2$s AND %1$I < %3$s'
             , v_control
             , v_min_partition_id
-            , v_max_partition_id
+            , v_max_partition_id);
+
+        EXECUTE format('DELETE FROM ONLY %1$I.%2$I WHERE
+            (select * from @extschema@.__copy_table(''ONLY %1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s, ''%7$s'')) and %8$s'
+            , v_source_schemaname
+            , v_source_tablename
             , v_parent_schemaname
             , v_current_partition_name
             , v_column_list_filtered
-            , v_override_statement);
-
+            , quote_literal(v_filter)
+            , v_override_statement
+            , v_filter);
     END IF;
 
     GET DIAGNOSTICS v_rowcount = ROW_COUNT;
