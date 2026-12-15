@@ -41,7 +41,7 @@ v_temp_batch_min_timestamp          timestamptz;
 v_temp_count                        int;
 v_temp_exists                       text;
 v_temp_storage_table                text;
-v_format                            text;
+v_filter                            text;
 
 BEGIN
 
@@ -260,8 +260,8 @@ IF v_control_type = 'time' THEN
                 , v_default_tablename
                 , v_temp_storage_table
                 , v_column_list_filtered
-                , v_filter
-                , quote_literal(v_filter));
+                , quote_literal(v_filter)
+                , v_filter);
 
             COMMIT; -- end batch transaction to move data from default to temp
 

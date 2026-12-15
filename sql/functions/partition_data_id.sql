@@ -223,7 +223,7 @@ FOR i IN 1..p_batch_count LOOP
             , v_max_partition_id);
 
         EXECUTE format('DELETE FROM %1$I.%2$I WHERE
-            (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''partman_temp_data_storage'', ''%3$s'', %4$s)) and %5$s'
+            (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''partman_temp_data_storage'', %3$L, %4$s)) and %5$s'
             , v_source_schemaname
             , v_source_tablename
             , v_column_list_full
@@ -233,7 +233,7 @@ FOR i IN 1..p_batch_count LOOP
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_id(p_parent_table, v_partition_id);
         EXECUTE format('DELETE FROM partman_temp_data_storage where
-            (select * from @extschema@.__copy_table('partman_temp_data_storage', ''%1$I.%2$I'', ''%3$s'', NULL, ''%4$s''))'
+            (select * from @extschema@.__copy_table(''partman_temp_data_storage'', ''%1$I.%2$I'', %3$L, NULL, ''%4$s''))'
             , v_parent_schemaname
             , v_current_partition_name
             , v_column_list_filtered
@@ -248,7 +248,7 @@ FOR i IN 1..p_batch_count LOOP
             , v_max_partition_id);
 
         EXECUTE format('DELETE FROM ONLY %1$I.%2$I WHERE
-            (select * from @extschema@.__copy_table(''ONLY %1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s, ''%7$s'')) and %8$s'
+            (select * from @extschema@.__copy_table(''ONLY %1$I.%2$I'', ''%3$I.%4$I'', %5$L, %6$s, ''%7$s'')) and %8$s'
             , v_source_schemaname
             , v_source_tablename
             , v_parent_schemaname
