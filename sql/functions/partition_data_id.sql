@@ -223,19 +223,21 @@ FOR i IN 1..p_batch_count LOOP
             , v_max_partition_id);
 
         EXECUTE format('DELETE FROM %1$I.%2$I WHERE
-            (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''partman_temp_data_storage'', %3$L, %4$s)) and %5$s'
+            (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
             , v_source_schemaname
             , v_source_tablename
+            , format('%I.%I', v_source_schemaname, v_source_tablename)
+            , 'partman_temp_data_storage'
             , v_column_list_full
-            , quote_literal(v_filter)
+            , v_filter
             , v_filter);
 
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_id(p_parent_table, v_partition_id);
         EXECUTE format('DELETE FROM partman_temp_data_storage where
-            (select * from @extschema@.__copy_table(''partman_temp_data_storage'', ''%1$I.%2$I'', %3$L, NULL, ''%4$s''))'
-            , v_parent_schemaname
-            , v_current_partition_name
+            (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, NULL, %4$L))'
+            , 'partman_temp_data_storage'
+            , format('%I.%I', v_parent_schemaname, v_current_partition_name)
             , v_column_list_filtered
             , v_override_statement);
     ELSE
@@ -248,13 +250,13 @@ FOR i IN 1..p_batch_count LOOP
             , v_max_partition_id);
 
         EXECUTE format('DELETE FROM ONLY %1$I.%2$I WHERE
-            (select * from @extschema@.__copy_table(''ONLY %1$I.%2$I'', ''%3$I.%4$I'', %5$L, %6$s, ''%7$s'')) and %8$s'
+            (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L, %7$L)) and %8$s'
             , v_source_schemaname
             , v_source_tablename
-            , v_parent_schemaname
-            , v_current_partition_name
+            , format('ONLY %I.%I', v_source_schemaname, v_source_tablename)
+            , format('%I.%I', v_parent_schemaname, v_current_partition_name)
             , v_column_list_filtered
-            , quote_literal(v_filter)
+            , v_filter
             , v_override_statement
             , v_filter);
     END IF;

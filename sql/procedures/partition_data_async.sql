@@ -186,12 +186,11 @@ IF v_control_type = 'time' THEN
                         , v_temp_batch_min_timestamp + p_interval::interval);
 
                     v_sql := format('DELETE FROM %1$s where
-                        (select * from @extschema@.__copy_table(''%1$s'', ''%2$I.%3$I'', ''%4$s'', %5$s)) and %6$s'
+                        (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, %4$L)) and %5$s'
                         , v_temp_storage_table
-                        , v_target_child_schemaname
-                        , v_target_child_tablename
+                        , format('%I.%I', v_target_child_schemaname, v_target_child_tablename)
                         , v_column_list_filtered
-                        , quote_literal(v_filter)
+                        , v_filter
                         , v_filter);
 
                     RAISE DEBUG 'partition_data_async | move data from temp to real child: %', v_sql;
@@ -255,12 +254,13 @@ IF v_control_type = 'time' THEN
                 , v_default_batch_max_timestamp);
 
             EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
-                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$s'', ''%4$s'', %5$s)) and %6$s'
+                (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_default_schemaname
                 , v_default_tablename
+                , format('%I.%I', v_default_schemaname, v_default_tablename)
                 , v_temp_storage_table
                 , v_column_list_filtered
-                , quote_literal(v_filter)
+                , v_filter
                 , v_filter);
 
             COMMIT; -- end batch transaction to move data from default to temp

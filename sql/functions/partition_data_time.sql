@@ -341,22 +341,22 @@ FOR i IN 1..p_batch_count LOOP
                 , v_max_partition_timestamp);
 
             EXECUTE format('DELETE FROM %1$I.%2$I where
-                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$s'', ''%4$s'', %5$s)) and %6$s'
+                (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_source_schemaname
                 , v_source_tablename
+                , format('%I.%I', v_source_schemaname, v_source_tablename)
                 , v_temp_storage_table
                 , v_column_list_full
-                , quote_literal(v_filter)
+                , v_filter
                 , v_filter);
 
             -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_time(p_parent_table, v_partition_timestamp);
 
         EXECUTE format('DELETE FROM %1$s where 
-            (select * from @extschema@.__copy_table(''%1$s'', ''%2$I.%3$I'', ''%4$s'', NULL, ''%5$s''))'
+            (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, NULL, %4$L))'
             , v_temp_storage_table
-            , v_parent_schemaname
-            , v_current_partition_name
+            , format('%I.%I', v_parent_schemaname, v_current_partition_name)
             , v_column_list_filtered
             , v_override_statement);
 
@@ -373,13 +373,13 @@ FOR i IN 1..p_batch_count LOOP
             , v_max_partition_timestamp);
 
         EXECUTE format('DELETE FROM ONLY %1$I.%2$I WHERE
-            (select * from @extschema@.__copy_table(''ONLY %1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s, ''%7$s'')) and %8$s'
+            (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L, %7$L)) and %8$s'
             , v_source_schemaname
             , v_source_tablename
-            , v_parent_schemaname
-            , v_current_partition_name
+            , format('ONLY %I.%I', v_source_schemaname, v_source_tablename)
+            , format('%I.%I', v_parent_schemaname, v_current_partition_name)
             , v_column_list_filtered
-            , quote_literal(v_filter)
+            , v_filter
             , v_override_statement
             , v_filter);
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;

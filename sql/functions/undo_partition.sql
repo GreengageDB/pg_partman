@@ -339,13 +339,13 @@ LOOP
                     , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
 
                 EXECUTE format('DELETE FROM %1$I.%2$I WHERE
-                    (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s)) and %7$s'
+                    (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                     , v_parent_schema
                     , v_child_table
-                    , v_target_schema
-                    , v_target_tablename
+                    , format('%I.%I', v_parent_schema, v_child_table)
+                    , format('%I.%I', v_target_schema, v_target_tablename)
                     , v_column_list
-                    , quote_literal(v_filter)
+                    , v_filter
                     , v_filter);
 
             ELSIF (v_control_type IN ('text', 'uuid')) THEN
@@ -355,13 +355,13 @@ LOOP
                     , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
 
                 EXECUTE format('DELETE FROM %1$I.%2$I WHERE
-                    (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s)) and %7$s'
+                    (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                     , v_parent_schema
                     , v_child_table
-                    , v_target_schema
-                    , v_target_tablename
+                    , format('%I.%I', v_parent_schema, v_child_table)
+                    , format('%I.%I', v_target_schema, v_target_tablename)
                     , v_column_list
-                    , quote_literal(v_filter)
+                    , v_filter
                     , v_filter);
             END IF;
 
@@ -418,13 +418,13 @@ LOOP
                 , v_child_min_id + (v_batch_interval_id * v_inner_loop_count));
 
             EXECUTE format('DELETE FROM %1$I.%2$I WHERE
-                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I.%4$I'', ''%5$s'', %6$s)) and %7$s'
+                (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_parent_schema
                 , v_child_table
-                , v_target_schema
-                , v_target_tablename
+                , format('%I.%I', v_parent_schema, v_child_table)
+                , format('%I.%I', v_target_schema, v_target_tablename)
                 , v_column_list
-                , quote_literal(v_filter)
+                , v_filter
                 , v_filter);
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
             v_total := v_total + v_rowcount;
