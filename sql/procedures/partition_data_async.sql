@@ -255,7 +255,7 @@ IF v_control_type = 'time' THEN
                 , v_default_batch_max_timestamp);
 
             EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
-                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$I'', ''%4$s'', %5$s)) and %6$s'
+                (select * from @extschema@.__copy_table(''%1$I.%2$I'', ''%3$s'', ''%4$s'', %5$s)) and %6$s'
                 , v_default_schemaname
                 , v_default_tablename
                 , v_temp_storage_table
