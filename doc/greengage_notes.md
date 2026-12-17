@@ -26,6 +26,9 @@ gpstop -raf
 
 Tests in the pg_partman are using the pgtap extension https://github.com/theory/pgtap
 
+The test groups described below, except the manual tests, are run automatically for every pull request.
+See [ci/README.md](../ci/README.md) for how to run them the same way locally in docker.
+
 ### Basic tests
 Prerequirements:
 ```sql
