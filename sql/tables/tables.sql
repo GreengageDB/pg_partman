@@ -73,6 +73,30 @@ CREATE TABLE @extschema@.part_config_sub (
 );
 SELECT pg_catalog.pg_extension_config_dump('@extschema@.part_config_sub'::regclass, '');
 
+CREATE TABLE @extschema@.partman_audit (
+    audit_id bigint GENERATED ALWAYS AS IDENTITY
+    , audit_time timestamptz NOT NULL DEFAULT now()
+    , part_table text
+    , message text
+    , status text
+    , end_time timestamptz
+    , CONSTRAINT partman_audit_pkey PRIMARY KEY (audit_id)
+);
+
+CREATE INDEX partman_audit_part_table_idx ON @extschema@.partman_audit (part_table);
+CREATE INDEX partman_audit_audit_time_idx ON @extschema@.partman_audit (audit_time);
+
+CREATE TABLE @extschema@.partman_audit_step (
+    step_id bigint GENERATED ALWAYS AS IDENTITY
+    , audit_id bigint NOT NULL
+    , message text
+    , status text
+    , step_time timestamptz NOT NULL DEFAULT clock_timestamp()
+    , CONSTRAINT partman_audit_step_pkey PRIMARY KEY (step_id)
+);
+
+CREATE INDEX partman_audit_step_audit_id_idx ON @extschema@.partman_audit_step (audit_id);
+
 -- Ensure the control column cannot be one of the additional constraint columns.
 ALTER TABLE @extschema@.part_config ADD CONSTRAINT control_constraint_col_chk CHECK ((constraint_cols @> ARRAY[control]) <> true);
 ALTER TABLE @extschema@.part_config_sub ADD CONSTRAINT control_constraint_col_chk CHECK ((sub_constraint_cols @> ARRAY[sub_control]) <> true);
