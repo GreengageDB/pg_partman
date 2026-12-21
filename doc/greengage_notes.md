@@ -26,6 +26,23 @@ gpstop -raf
 
 Tests in the pg_partman are using the pgtap extension https://github.com/theory/pgtap
 
+### Audit tests
+
+The audit regression test requires dblink in the `dblink` schema:
+
+```sql
+CREATE SCHEMA dblink;
+CREATE EXTENSION dblink WITH SCHEMA dblink;
+```
+
+It uses independent committed transactions and removes only the audit IDs it creates. Run it in autocommit mode, preferably in a fresh test database:
+
+```bash
+pg_prove -d postgres -ovf test/test_ggdb/test-audit-add.sql
+```
+
+See `doc/pg_partman.md` for coordinator connection and authentication configuration.
+
 ### Basic tests
 Prerequirements:
 ```sql

@@ -31,6 +31,7 @@ Table of Contents
  - [Naming Length Limits](#naming-length-limits)
  - [Unique Constraints](#unique-constraints)
  - [Logging/Monitoring](#logging-monitoring)
+ - [Audit](#audit)
 
 [Background Worker](#background-worker)
 [Extension Objects](#extension-objects)
@@ -159,6 +160,28 @@ Table inheritance in PostgreSQL does not allow a primary key or unique index/con
 
 The PG Jobmon extension (https://github.com/omniti-labs/pg_jobmon) is optional and allows auditing and monitoring of partition maintenance. If jobmon is installed and configured properly, it will automatically be used by partman with no additional setup needed. Jobmon can also be turned on or off individually for each partition set by using the `jobmon` column in the **`part_config`** table or with the option to `create_partition()` during initial setup. Note that if you try to partition `pg_jobmon`'s tables you **MUST** set the jobmon option in `create_partition()` to false, otherwise it will be put into a permanent lockwait since `pg_jobmon` will be trying to write to the table it's trying to partition. By default, any function that fails to run successfully 3 consecutive times will cause jobmon to raise an alert. This is why the default pre-make value is set to 4 so that an alert will be raised in time for intervention with no additional configuration of jobmon needed. You can of course configure jobmon to alert before (or later) than 3 failures if needed. If you're running partman in a production environment it is HIGHLY recommended to have jobmon installed and some sort of 3rd-party monitoring configured with it to alert when partitioning fails (Nagios, Circonus, etc).
 
+### <a id="audit">Audit</a>
+
+`partman_add_audit(p_message text, p_part_table text DEFAULT NULL) RETURNS bigint` creates a record in `partman_audit` with status `RUNNING`, an `audit_time` from `clock_timestamp()`, and a NULL `end_time`. The returned bigint identifies the committed record. A NULL message is stored as NULL. `p_part_table` is descriptive text and is not checked against the database catalogs.
+
+The function uses the `dblink` extension directly and does not require `pg_jobmon`. Install `dblink` in the same database, in any schema:
+
+```sql
+CREATE SCHEMA dblink;
+CREATE EXTENSION dblink WITH SCHEMA dblink;
+```
+
+Each call opens a one-shot connection to the current database through the Greengage coordinator. The remote session commits before the function returns, so the audit record survives caller transaction and subtransaction rollback. The caller's transaction is neither committed nor rolled back. Calls from segment executors are rejected. One-shot connections are closed on success and failure, and no advisory locks are used.
+
+By default, the connection uses the local Unix socket with the current database, current user, and coordinator port. For different authentication or connection settings, set `pg_partman.audit_conninfo` to a libpq connection string in the calling session. The string must identify the current database and coordinator, and can include `host`, `hostaddr`, `port`, `user`, `password`, and `connect_timeout`:
+
+```sql
+SET pg_partman.audit_conninfo = 'host=127.0.0.1 port=7000 dbname=postgres user=partman_owner';
+```
+
+Local trust authentication requires no additional setting. Password authentication can use the server operating-system user's `.pgpass` file; this avoids placing passwords in SQL statements or shared configuration. Non-superusers may require password-authenticated dblink connections. Roles must have USAGE on the pg_partman and dblink schemas, EXECUTE on the required functions, and SELECT and INSERT on `partman_audit` in addition to database CONNECT permission.
+
+Connection and remote INSERT errors are raised to the caller, and no audit ID is returned unless the independent transaction commits successfully. Empty or multiple result rows and a NULL returned ID are also errors. There is no transactional-logging fallback and unexpected errors are not suppressed. The connection string itself is not included in errors raised by pg_partman.
 
 Background Worker
 -----------------
