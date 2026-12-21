@@ -40,7 +40,9 @@ They use independent committed transactions and remove only the audit and step I
 ```bash
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-add.sql
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-add-step.sql
+pg_prove -d postgres -ovf test/test_ggdb/test-audit-update-step.sql
 test/test_ggdb/test-audit-add-step-concurrency.sh
+test/test_ggdb/test-audit-update-step-concurrency.sh
 ```
 
 The concurrency test requires `psql` on `PATH` (or set `PSQL` to its path) and uses independent client processes. Set `AUDIT_TEST_TIMEOUT` to change its per-call timeout in seconds.

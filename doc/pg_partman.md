@@ -166,6 +166,8 @@ The PG Jobmon extension (https://github.com/omniti-labs/pg_jobmon) is optional a
 
 `partman_add_audit_step(p_audit_id bigint, p_message text) RETURNS bigint` creates a record in `partman_audit_step` with status `PENDING` and a `step_time` from `clock_timestamp()`. The returned bigint identifies the committed step. A NULL message is stored as NULL. A NULL audit ID raises a not-null violation, and an audit ID that does not identify an existing parent raises a foreign-key violation.
 
+`partman_update_audit_step(p_step_id bigint, p_status text, p_message text) RETURNS void` updates the status, message, and `step_time` of one existing step in a single autonomous transaction. It uses `clock_timestamp()` for the update time and preserves `step_id`, `audit_id`, the parent audit, and all other steps. Repeated updates are supported, and status values are stored without restrictions. NULL status and message values are stored as NULL. A NULL step ID raises a not-null violation, and a step ID that matches no record raises a no-data-found error after the autonomous update reports zero affected rows.
+
 Greengage 7 accepts foreign key definitions on distributed tables but does not enforce them. The step function therefore validates the parent inside its autonomous transaction and holds a `KEY SHARE` lock on that parent row until the insertion commits. The lock allows concurrent steps for the same or different audits and blocks a concurrent parent deletion until the step commits. A direct parent deletion can still remove the parent after the step commits and leave existing steps orphaned; remove steps before their parent audit during cleanup.
 
 These functions use the `dblink` extension directly and do not require `pg_jobmon`. Install `dblink` in the same database, in any schema:
@@ -175,7 +177,7 @@ CREATE SCHEMA dblink;
 CREATE EXTENSION dblink WITH SCHEMA dblink;
 ```
 
-Each call opens a one-shot connection to the current database through the Greengage coordinator. The remote session commits before the function returns, so audit records and steps survive caller transaction and subtransaction rollback. The caller's transaction is neither committed nor rolled back. Calls from segment executors are rejected. One-shot connections are closed on success and failure, and no advisory locks are used.
+Each call opens a one-shot connection to the current database through the Greengage coordinator. The remote session commits before the function returns, so audit records, steps, and step updates survive caller transaction and subtransaction rollback. The caller's transaction is neither committed nor rolled back. Calls from segment executors are rejected. One-shot connections are closed on success and failure, and no advisory locks are used.
 
 By default, the connection uses the local Unix socket with the current database, current user, and coordinator port. For different authentication or connection settings, set `pg_partman.audit_conninfo` to a libpq connection string in the calling session. The string must identify the current database and coordinator, and can include `host`, `hostaddr`, `port`, `user`, `password`, and `connect_timeout`:
 
@@ -183,9 +185,11 @@ By default, the connection uses the local Unix socket with the current database,
 SET pg_partman.audit_conninfo = 'host=127.0.0.1 port=7000 dbname=postgres user=partman_owner';
 ```
 
-Local trust authentication requires no additional setting. Password authentication can use the server operating-system user's `.pgpass` file; this avoids placing passwords in SQL statements or shared configuration. Non-superusers may require password-authenticated dblink connections. Roles must have USAGE on the pg_partman and dblink schemas, EXECUTE on the required functions, and SELECT and INSERT on `partman_audit` and `partman_audit_step` in addition to database CONNECT permission.
+Local trust authentication requires no additional setting. Password authentication can use the server operating-system user's `.pgpass` file; this avoids placing passwords in SQL statements or shared configuration. Non-superusers may require password-authenticated dblink connections. Roles must have USAGE on the pg_partman and dblink schemas, EXECUTE on the required functions, and SELECT and INSERT on `partman_audit` and `partman_audit_step` in addition to database CONNECT permission. Updating steps also requires UPDATE on `partman_audit_step`.
 
-Connection, validation, and remote INSERT errors are raised to the caller, and no audit or step ID is returned unless the independent transaction commits successfully. Empty or multiple result rows and a NULL returned ID are also errors. There is no transactional-logging fallback and unexpected errors are not suppressed. The connection string itself is not included in errors raised by pg_partman.
+Connection, validation, remote INSERT, and remote UPDATE errors are raised to the caller. No audit or step ID is returned unless the independent transaction commits successfully, and a successful step update affects exactly one row. Empty or multiple result rows and a NULL returned ID are also errors. There is no transactional-logging fallback and unexpected errors are not suppressed. The connection string itself is not included in errors raised by pg_partman.
+
+Updates of different steps can proceed concurrently. Greengage serializes concurrent updates of the same step only on that row; the last successful updater determines the final values. Each update is one distributed UPDATE statement, so the final status, message, and timestamp come from the same update and the distribution key and parent relationship are unchanged.
 
 Background Worker
 -----------------
