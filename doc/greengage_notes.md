@@ -28,18 +28,22 @@ Tests in the pg_partman are using the pgtap extension https://github.com/theory/
 
 ### Audit tests
 
-The audit regression test requires dblink in the `dblink` schema:
+The audit regression tests require dblink in the `dblink` schema:
 
 ```sql
 CREATE SCHEMA dblink;
 CREATE EXTENSION dblink WITH SCHEMA dblink;
 ```
 
-It uses independent committed transactions and removes only the audit IDs it creates. Run it in autocommit mode, preferably in a fresh test database:
+They use independent committed transactions and remove only the audit and step IDs they create. Run them in autocommit mode, preferably in a fresh test database:
 
 ```bash
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-add.sql
+pg_prove -d postgres -ovf test/test_ggdb/test-audit-add-step.sql
+test/test_ggdb/test-audit-add-step-concurrency.sh
 ```
+
+The concurrency test requires `psql` on `PATH` (or set `PSQL` to its path) and uses independent client processes. Set `AUDIT_TEST_TIMEOUT` to change its per-call timeout in seconds.
 
 See `doc/pg_partman.md` for coordinator connection and authentication configuration.
 
