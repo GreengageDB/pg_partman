@@ -1,6 +1,6 @@
 -- ########## ID 10 TESTS ##########
 -- Additional tests:
-    -- turn off pg_jobmon logging
+    -- turn off audit logging
     -- UNLOGGED - Parent table not allowed to be unlogged in PG18+, but the child tables can be
     -- PUBLIC role
     -- start with higher number

@@ -1,5 +1,5 @@
 -- ########## NATIVE ID PARENT / TEXT SUBPARENT TESTS ##########
--- Additional tests: no pg_jobmon
+-- Additional tests: audit logging disabled
     -- Test using a pre-created template table and passing to create_partition. Should allow indexes to be made for initial children.
     -- additional constraint column
 

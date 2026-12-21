@@ -158,7 +158,7 @@ _PG_init(void)
                             NULL);
 
     DefineCustomStringVariable("pg_partman_bgw.jobmon",
-                            "Whether to log run_maintenance() calls to pg_jobmon if it is installed. Set to 'on' to send TRUE (default). Set to 'off' to send FALSE.",
+                            "Whether to log run_maintenance() calls to the pg_partman audit tables. Set to 'on' to send TRUE (default). Set to 'off' to send FALSE.",
                             NULL,
                             &pg_partman_bgw_jobmon,
                             "on",

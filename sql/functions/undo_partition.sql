@@ -16,10 +16,6 @@ CREATE FUNCTION @extschema@.undo_partition(
     AS $$
 DECLARE
 
-ex_context                      text;
-ex_detail                       text;
-ex_hint                         text;
-ex_message                      text;
 v_adv_lock                      boolean;
 v_batch_interval_id             bigint;
 v_batch_interval_time           interval;
@@ -34,13 +30,10 @@ v_child_min_time                timestamptz;
 v_epoch                         text;
 v_function_name                 text;
 v_jobmon                        boolean;
-v_jobmon_schema                 text;
 v_job_id                        bigint;
 v_inner_loop_count              int;
 v_lock_iter                     int := 1;
 v_lock_obtained                 boolean := FALSE;
-v_new_search_path               text;
-v_old_search_path               text;
 v_parent_schema                 text;
 v_parent_tablename              text;
 v_partition_expression          text;
@@ -135,17 +128,6 @@ ELSE
     RAISE EXCEPTION 'Data type of control column in given partition set must be either date/time or integer.';
 END IF;
 
-IF v_jobmon THEN
-    SELECT nspname INTO v_jobmon_schema FROM pg_catalog.pg_namespace n, pg_catalog.pg_extension e WHERE e.extname = 'pg_jobmon'::name AND e.extnamespace = n.oid;
-    IF v_jobmon_schema IS NOT NULL THEN
-        SELECT current_setting('search_path') INTO v_old_search_path;
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_new_search_path := format('%s,%s',v_jobmon_schema, v_old_search_path);
-            EXECUTE format('SET LOCAL search_path TO %s', v_new_search_path);
-        END IF;
-    END IF;
-END IF;
-
 -- Check if any child tables are themselves partitioned or part of an inheritance tree. Prevent undo at this level if so.
 -- Need to lock child tables at all levels before multi-level undo can be performed safely.
 FOR v_row IN
@@ -173,9 +155,9 @@ IF v_target_tablename IS NULL THEN
     RAISE EXCEPTION 'Given target table not found in system catalogs: %', p_target_table;
 END IF;
 
-IF v_jobmon_schema IS NOT NULL THEN
-    v_job_id := add_job(format('PARTMAN UNDO PARTITIONING: %s', p_parent_table));
-    v_step_id := add_step(v_job_id, format('Undoing partitioning for table %s', p_parent_table));
+IF v_jobmon THEN
+    v_job_id := @extschema@.partman_add_audit(format('PARTMAN UNDO PARTITIONING: %s', p_parent_table), p_parent_table);
+    v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Undoing partitioning for table %s', p_parent_table));
 END IF;
 
 v_partition_expression := CASE
@@ -190,11 +172,11 @@ END;
 UPDATE @extschema@.part_config SET undo_in_progress = true WHERE parent_table = p_parent_table;
 
 
-IF v_jobmon_schema IS NOT NULL THEN
+IF v_jobmon THEN
     IF (v_trig_name IS NOT NULL OR v_function_name IS NOT NULL) THEN
-        PERFORM update_step(v_step_id, 'OK', 'Stopped partition creation process. Removed trigger & trigger function');
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Stopped partition creation process. Removed trigger & trigger function');
     ELSE
-        PERFORM update_step(v_step_id, 'OK', 'Stopped partition creation process.');
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Stopped partition creation process.');
     END IF;
 END IF;
 
@@ -211,10 +193,10 @@ AND a.attisdropped = false
 AND attname <> ALL(COALESCE(p_ignored_columns, ARRAY[]::text[]));
 
 IF v_time_decoder IS NOT NULL THEN
-    v_time_decoder_safe := partman_safe_obj_name(v_time_decoder);
+    v_time_decoder_safe := @extschema@.partman_safe_obj_name(v_time_decoder);
 END IF;
 IF v_time_encoder IS NOT NULL THEN
-    v_time_encoder_safe := partman_safe_obj_name(v_time_encoder);
+    v_time_encoder_safe := @extschema@.partman_safe_obj_name(v_time_encoder);
 END IF;
 RAISE DEBUG 'undo_partition: v_time_decoder: %, v_time_encoder: %', v_time_decoder, v_time_encoder;
 
@@ -227,8 +209,8 @@ LOOP
 
     EXIT outer_child_loop WHEN v_child_table IS NULL;
 
-    IF v_jobmon_schema IS NOT NULL THEN
-        v_step_id := add_step(v_job_id, format('Removing child partition: %s.%s', v_parent_schema, v_child_table));
+    IF v_jobmon THEN
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Removing child partition: %s.%s', v_parent_schema, v_child_table));
     END IF;
 
     IF v_control_type = 'time' OR (v_control_type = 'id' AND v_epoch <> 'none') THEN
@@ -279,12 +261,12 @@ LOOP
                 v_sql := v_sql || ' CASCADE';
             END IF;
             EXECUTE format(v_sql, v_parent_schema, v_child_table);
-            IF v_jobmon_schema IS NOT NULL THEN
-                PERFORM update_step(v_step_id, 'OK', format('Child table DROPPED. Moved %s rows to target table', v_child_loop_total));
+            IF v_jobmon THEN
+                PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('Child table DROPPED. Moved %s rows to target table', v_child_loop_total));
             END IF;
         ELSE
-            IF v_jobmon_schema IS NOT NULL THEN
-                PERFORM update_step(v_step_id, 'OK', format('Child table DETACHED/UNINHERITED from parent, not DROPPED. Moved %s rows to target table', v_child_loop_total));
+            IF v_jobmon THEN
+                PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('Child table DETACHED/UNINHERITED from parent, not DROPPED. Moved %s rows to target table', v_child_loop_total));
             END IF;
         END IF;
 
@@ -368,8 +350,8 @@ LOOP
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
             v_total := v_total + v_rowcount;
             v_child_loop_total := v_child_loop_total + v_rowcount;
-            IF v_jobmon_schema IS NOT NULL THEN
-                PERFORM update_step(v_step_id, 'OK', format('Moved %s rows to target table.', v_child_loop_total));
+            IF v_jobmon THEN
+                PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('Moved %s rows to target table.', v_child_loop_total));
             END IF;
             EXIT inner_child_loop WHEN v_rowcount = 0; -- exit before loop incr if table is empty
             v_inner_loop_count := v_inner_loop_count + 1;
@@ -429,8 +411,8 @@ LOOP
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
             v_total := v_total + v_rowcount;
             v_child_loop_total := v_child_loop_total + v_rowcount;
-            IF v_jobmon_schema IS NOT NULL THEN
-                PERFORM update_step(v_step_id, 'OK', format('Moved %s rows to target table.', v_child_loop_total));
+            IF v_jobmon THEN
+                PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('Moved %s rows to target table.', v_child_loop_total));
             END IF;
             EXIT inner_child_loop WHEN v_rowcount = 0; -- exit before loop incr if table is empty
             v_inner_loop_count := v_inner_loop_count + 1;
@@ -468,20 +450,20 @@ IF v_child_table IS NULL THEN
         EXECUTE format('DROP TABLE IF EXISTS %I.%I', v_template_schema, v_template_tablename);
     END IF;
 
-    IF v_jobmon_schema IS NOT NULL THEN
-        v_step_id := add_step(v_job_id, 'Removing config from pg_partman');
-        PERFORM update_step(v_step_id, 'OK', 'Done');
+    IF v_jobmon THEN
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Removing config from pg_partman');
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
     END IF;
 END IF;
 
 RAISE NOTICE 'Moved % row(s) to the target table. Removed % partitions.', v_total, v_undo_count;
-IF v_jobmon_schema IS NOT NULL THEN
-    v_step_id := add_step(v_job_id, 'Final stats');
-    PERFORM update_step(v_step_id, 'OK', format('Moved %s row(s) to the target table. Removed %s partitions.', v_total, v_undo_count));
+IF v_jobmon THEN
+    v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Final stats');
+    PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('Moved %s row(s) to the target table. Removed %s partitions.', v_total, v_undo_count));
 END IF;
 
-IF v_jobmon_schema IS NOT NULL THEN
-    PERFORM close_job(v_job_id);
+IF v_jobmon THEN
+    PERFORM @extschema@.partman_close_audit(v_job_id);
 END IF;
 
 partitions_undone := v_undo_count;
@@ -489,23 +471,9 @@ rows_undone := v_total;
 
 EXCEPTION
     WHEN OTHERS THEN
-        GET STACKED DIAGNOSTICS ex_message = MESSAGE_TEXT,
-                                ex_context = PG_EXCEPTION_CONTEXT,
-                                ex_detail = PG_EXCEPTION_DETAIL,
-                                ex_hint = PG_EXCEPTION_HINT;
-        IF v_jobmon_schema IS NOT NULL THEN
-            IF v_job_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_job(%L)', v_jobmon_schema, format('PARTMAN UNDO PARTITIONING: %s', p_parent_table)) INTO v_job_id;
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before job logging started'')', v_jobmon_schema, v_job_id, p_parent_table) INTO v_step_id;
-            ELSIF v_step_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before first step logged'')', v_jobmon_schema, v_job_id) INTO v_step_id;
-            END IF;
-            EXECUTE format('SELECT %I.update_step(%s, ''CRITICAL'', %L)', v_jobmon_schema, v_step_id, 'ERROR: '||coalesce(SQLERRM,'unknown'));
-            EXECUTE format('SELECT %I.fail_job(%s)', v_jobmon_schema, v_job_id);
+        IF v_jobmon THEN
+            PERFORM @extschema@.partman_fail_audit(v_job_id, v_step_id, p_message => 'ERROR: ' || coalesce(SQLERRM, 'unknown'), p_from_exception => true);
         END IF;
-        RAISE EXCEPTION '%
-CONTEXT: %
-DETAIL: %
-HINT: %', ex_message, ex_context, ex_detail, ex_hint;
+        RAISE;
 END
 $$;
