@@ -8,6 +8,8 @@ psql_command=("$PSQL" -X -qAt -v ON_ERROR_STOP=1 -d "$DATABASE")
 test_id="partman_fail_audit_exception_$$_$(date +%s)"
 schema="$test_id"
 parent_table="$schema.failing_id"
+before_audit_table="$schema.before_audit_id"
+nested_table="$schema.nested_json"
 audit_id=
 step_id=
 test_number=0
@@ -69,12 +71,50 @@ run_warning_contains() {
     fi
 }
 
+run_exception_without_warning() {
+    local description=$1
+    local expected=$2
+    local sql=$3
+    local output
+    local status
+    output=$("${psql_command[@]}" -c "$sql" 2>&1)
+    status=$?
+    if [[ $status -ne 0 && $output == *"ERROR:  $expected"* && $output != *"WARNING:"* ]]; then
+        ok 0 "$description"
+    else
+        printf '# status=%s output=%s\n' "$status" "$output" >&2
+        ok 1 "$description"
+    fi
+}
+
+run_nested_warnings() {
+    local description=$1
+    local sql=$2
+    local output
+    local status
+    local line
+    local warning_count=0
+    output=$("${psql_command[@]}" -c "$sql" 2>&1)
+    status=$?
+    while IFS= read -r line; do
+        if [[ $line == WARNING:* ]]; then
+            warning_count=$((warning_count + 1))
+        fi
+    done <<< "$output"
+    if [[ $status -eq 0 && $warning_count -eq 2 && $output == *'ERROR: '* ]]; then
+        ok 0 "$description"
+    else
+        printf '# status=%s warnings=%s output=%s\n' "$status" "$warning_count" "$output" >&2
+        ok 1 "$description"
+    fi
+}
+
 cleanup() {
-    query "DELETE FROM partman.part_config WHERE parent_table = '$parent_table';
+    query "DELETE FROM partman.part_config WHERE parent_table LIKE '$schema.%';
         DROP SCHEMA IF EXISTS $schema CASCADE;
         DELETE FROM partman.partman_audit_step WHERE audit_id IN (
-            SELECT audit_id FROM partman.partman_audit WHERE part_table = '$parent_table');
-        DELETE FROM partman.partman_audit WHERE part_table = '$parent_table';" >/dev/null 2>&1 || true
+            SELECT audit_id FROM partman.partman_audit WHERE part_table LIKE '$schema.%');
+        DELETE FROM partman.partman_audit WHERE part_table LIKE '$schema.%';" >/dev/null 2>&1 || true
     if [[ -n $audit_id ]]; then
         query "DELETE FROM partman.partman_audit_step WHERE step_id = $step_id;
             DELETE FROM partman.partman_audit WHERE audit_id = $audit_id;" >/dev/null 2>&1 || true
@@ -171,16 +211,33 @@ query "CREATE SCHEMA $schema;
         DISTRIBUTED BY (id) PARTITION BY RANGE (id);
     SELECT partman.create_partition('$parent_table', 'id', '100',
         p_start_partition => '0', p_premake => 1, p_jobmon => false);
-    UPDATE partman.part_config SET jobmon = true WHERE parent_table = '$parent_table';" >/dev/null || {
-    printf 'Bail out! Could not create the integration fixture\n'
+    CREATE TABLE $before_audit_table (id bigint NOT NULL, control_text text)
+        DISTRIBUTED BY (id) PARTITION BY RANGE (id);
+    SELECT partman.create_partition('$before_audit_table', 'id', '100',
+        p_start_partition => '0', p_premake => 1, p_jobmon => false);
+    CREATE TABLE $nested_table (id bigint NOT NULL, col2 json)
+        DISTRIBUTED BY (id) PARTITION BY RANGE (id);
+    SELECT partman.create_partition('$nested_table', 'id', '100',
+        p_constraint_cols => ARRAY['col2'], p_start_partition => '0',
+        p_premake => 1, p_jobmon => false);
+    INSERT INTO $nested_table VALUES (1, '{}'), (100, '{}');
+    UPDATE partman.part_config SET jobmon = true
+        WHERE parent_table IN ('$parent_table', '$nested_table');
+    UPDATE partman.part_config SET optimize_constraint = 0
+        WHERE parent_table = '$nested_table';
+    UPDATE partman.part_config SET control = 'control_text', jobmon = true
+        WHERE parent_table = '$before_audit_table';
+    INSERT INTO $parent_table VALUES (250);" >/dev/null || {
+    printf 'Bail out! Could not create the integration fixtures\n'
     exit 1
 }
-run_warning_contains 'Exception-based caller integration emits the original diagnostic warning' \
-    'ERROR: ' \
+
+run_warning_contains 'Failure after audit and step initialization emits the original diagnostic' \
+    'ERROR: updated partition constraint for default partition would be violated by some row' \
     "DO \$\$
      BEGIN
          BEGIN
-             PERFORM partman.create_partition_id('$parent_table', NULL::bigint[]);
+             PERFORM partman.create_partition_id('$parent_table', ARRAY[200]::bigint[]);
          EXCEPTION WHEN OTHERS THEN
              NULL;
          END;
@@ -190,14 +247,73 @@ integration_unchanged=$(query "SELECT count(*) = 1
     FROM partman.partman_audit a
     JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
     WHERE a.part_table = '$parent_table' AND a.status = 'RUNNING' AND a.end_time IS NULL
-        AND s.status = 'PENDING' AND s.message = 'EXCEPTION before first step logged'")
-ok_result "$integration_unchanged" 'Exception-based caller integration leaves audit records unchanged'
+        AND (SELECT count(*) FROM partman.partman_audit WHERE part_table = '$parent_table') = 1
+        AND (SELECT count(*) FROM partman.partman_audit_step WHERE audit_id = a.audit_id) = 1
+        AND s.status = 'PENDING' AND s.message LIKE 'Creating new partition%'")
+ok_result "$integration_unchanged" 'Failure after initialization leaves the existing audit and step unchanged'
+
+run_warning_contains 'Failure before step initialization emits the original diagnostic' \
+    'ERROR: FOREACH expression must not be null' \
+    "DO \$\$
+     BEGIN
+         BEGIN
+             PERFORM partman.create_partition_id('$parent_table', NULL::bigint[]);
+         EXCEPTION WHEN OTHERS THEN
+             NULL;
+         END;
+     END
+     \$\$;"
+before_step_unchanged=$(query "SELECT count(*) = 1
+    FROM partman.partman_audit a
+    WHERE a.part_table = '$parent_table' AND a.status = 'RUNNING' AND a.end_time IS NULL
+        AND NOT EXISTS (SELECT 1 FROM partman.partman_audit_step s WHERE s.audit_id = a.audit_id)")
+ok_result "$before_step_unchanged" 'Failure before step initialization creates no synthetic step'
+
+run_warning_contains 'Failure before audit initialization accepts NULL audit and step identifiers' \
+    'ERROR: ERROR: Given parent table is not set up for id/serial partitioning' \
+    "DO \$\$
+     BEGIN
+         BEGIN
+             PERFORM partman.create_partition_id('$before_audit_table', ARRAY[0]::bigint[]);
+         EXCEPTION WHEN OTHERS THEN
+             NULL;
+         END;
+     END
+     \$\$;"
+before_audit_unchanged=$(query "SELECT count(*) = 0
+    FROM partman.partman_audit WHERE part_table = '$before_audit_table'")
+ok_result "$before_audit_unchanged" 'Failure before audit initialization creates no synthetic audit or step'
+
+query "UPDATE partman.part_config SET jobmon = false WHERE parent_table = '$parent_table';" >/dev/null
+run_exception_without_warning 'Disabled audit logging adds no warning and preserves exception propagation' \
+    'FOREACH expression must not be null' \
+    "SELECT partman.create_partition_id('$parent_table', NULL::bigint[]);"
+disabled_unchanged=$(query "SELECT count(*) = 2
+    FROM partman.partman_audit WHERE part_table = '$parent_table'")
+ok_result "$disabled_unchanged" 'Disabled audit logging performs no audit operations'
+
+run_nested_warnings 'Nested exception handlers each emit one audit failure warning' \
+    "DO \$\$
+     BEGIN
+         BEGIN
+             PERFORM partman.create_partition_id('$nested_table', ARRAY[200]::bigint[]);
+         EXCEPTION WHEN OTHERS THEN
+             NULL;
+         END;
+     END
+     \$\$;"
+nested_unchanged=$(query "SELECT count(*) = 1
+    FROM partman.partman_audit a
+    WHERE a.part_table = '$nested_table' AND a.status = 'RUNNING' AND a.end_time IS NULL
+        AND NOT EXISTS (SELECT 1 FROM partman.partman_audit_step s
+            WHERE s.audit_id = a.audit_id AND (s.status = 'CRITICAL' OR s.message LIKE 'EXCEPTION before%'))")
+ok_result "$nested_unchanged" 'Nested handlers preserve existing audit records and create no synthetic steps'
 
 cleanup
 remaining=$(query "SELECT
-    (SELECT count(*) FROM partman.partman_audit WHERE audit_id = $audit_id OR part_table = '$parent_table') +
+    (SELECT count(*) FROM partman.partman_audit WHERE audit_id = $audit_id OR part_table LIKE '$schema.%') +
     (SELECT count(*) FROM partman.partman_audit_step WHERE step_id = $step_id OR audit_id IN (
-        SELECT audit_id FROM partman.partman_audit WHERE part_table = '$parent_table'))")
+        SELECT audit_id FROM partman.partman_audit WHERE part_table LIKE '$schema.%'))")
 if [[ $remaining == 0 ]]; then
     ok 0 'Cleanup removes all warning-test audit records and fixtures'
 else

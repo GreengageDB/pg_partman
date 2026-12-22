@@ -644,13 +644,12 @@ EXCEPTION
                                 ex_detail = PG_EXCEPTION_DETAIL,
                                 ex_hint = PG_EXCEPTION_HINT;
         IF p_jobmon THEN
-            IF v_job_id IS NULL THEN
-                v_job_id := @extschema@.partman_add_audit(format('PARTMAN CREATE PARENT: %s', p_parent_table), p_parent_table);
-                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Partition creation for table '||p_parent_table||' failed');
-            ELSIF v_step_id IS NULL THEN
-                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before first step logged');
-            END IF;
-            PERFORM @extschema@.partman_fail_audit(v_job_id, v_step_id, p_message => 'ERROR: '||coalesce(ex_message, 'unknown'), p_from_exception => true);
+            PERFORM @extschema@.partman_fail_audit(
+                p_audit_id => v_job_id,
+                p_step_id => v_step_id,
+                p_message => 'ERROR: ' || coalesce(SQLERRM, 'unknown'),
+                p_from_exception => true
+            );
         END IF;
         RAISE EXCEPTION '%
 CONTEXT: %

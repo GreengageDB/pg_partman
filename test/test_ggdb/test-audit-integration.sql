@@ -254,17 +254,63 @@ SELECT is(
      JOIN partman.partman_audit a ON a.audit_id = s.audit_id
      WHERE a.audit_id > :before_no_step
        AND a.part_table = current_setting('partman.audit_test_id') || '.failing_id'),
-    1::bigint,
-    'Failure before step: exactly one early diagnostic step is created'
+    0::bigint,
+    'Failure before step: no synthetic early diagnostic step is created'
 );
 SELECT ok(
-    (SELECT a.status = 'RUNNING' AND a.end_time IS NULL AND s.status = 'PENDING'
-       AND s.message = 'EXCEPTION before first step logged'
+    (SELECT a.status = 'RUNNING' AND a.end_time IS NULL
      FROM partman.partman_audit a
-     JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
      WHERE a.audit_id > :before_no_step
        AND a.part_table = current_setting('partman.audit_test_id') || '.failing_id'),
-    'Failure before step: early diagnostic records remain unchanged by failure reporting'
+    'Failure before step: audit remains unchanged by exception-mode failure reporting'
+);
+
+-- A type mismatch fails after logging is enabled but before an audit ID is assigned.
+CREATE TABLE :"test_id".before_audit_id (
+    id bigint NOT NULL
+    , control_text text
+) DISTRIBUTED BY (id) PARTITION BY RANGE (id);
+SELECT partman.create_partition(
+    current_setting('partman.audit_test_id') || '.before_audit_id'
+    , 'id'
+    , '100'
+    , p_start_partition := '0'
+    , p_premake := 1
+    , p_jobmon := false
+);
+UPDATE partman.part_config SET control = 'control_text', jobmon = true
+WHERE parent_table = current_setting('partman.audit_test_id') || '.before_audit_id';
+SELECT coalesce(max(audit_id), 0) AS before_no_audit
+FROM partman.partman_audit \gset
+DO $$
+DECLARE
+    v_state text;
+    v_message text;
+BEGIN
+    BEGIN
+        PERFORM partman.create_partition_id(
+            current_setting('partman.audit_test_id') || '.before_audit_id', ARRAY[0]::bigint[]);
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_message = MESSAGE_TEXT;
+        INSERT INTO partman_audit_test_errors
+        VALUES ('before_audit', v_state, v_message);
+    END;
+END
+$$;
+SELECT ok(
+    (SELECT error_message LIKE 'ERROR: Given parent table is not set up for id/serial partitioning%'
+     FROM partman_audit_test_errors WHERE label = 'before_audit'),
+    'Failure before audit: original diagnostic is preserved without a NULL-identifier failure'
+);
+SELECT is(
+    (SELECT count(*) FROM partman.partman_audit WHERE audit_id > :before_no_audit),
+    0::bigint,
+    'Failure before audit: no synthetic audit record is created'
+);
+SELECT is(
+    (SELECT count(*) FROM partman.partman_audit_step WHERE audit_id > :before_no_audit),
+    0::bigint,
+    'Failure before audit: no synthetic audit step is created'
 );
 
 -- The same failure with logging disabled creates no records and no secondary audit error.

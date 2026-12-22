@@ -171,13 +171,12 @@ EXCEPTION
                                 ex_detail = PG_EXCEPTION_DETAIL,
                                 ex_hint = PG_EXCEPTION_HINT;
         IF v_jobmon THEN
-            IF v_job_id IS NULL THEN
-                v_job_id := @extschema@.partman_add_audit(format('PARTMAN RE-APPLYING PRIVILEGES TO ALL CHILD TABLES OF: %s', p_parent_schema || '.' || p_parent_tablename), p_parent_schema || '.' || p_parent_tablename);
-                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before job logging started');
-            ELSIF v_step_id IS NULL THEN
-                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before first step logged');
-            END IF;
-            PERFORM @extschema@.partman_fail_audit(v_job_id, v_step_id, p_message => 'ERROR: '||coalesce(ex_message, 'unknown'), p_from_exception => true);
+            PERFORM @extschema@.partman_fail_audit(
+                p_audit_id => v_job_id,
+                p_step_id => v_step_id,
+                p_message => 'ERROR: ' || coalesce(SQLERRM, 'unknown'),
+                p_from_exception => true
+            );
         END IF;
         RAISE EXCEPTION '%
 CONTEXT: %
