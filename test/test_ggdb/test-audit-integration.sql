@@ -190,28 +190,27 @@ SELECT ok(
     EXISTS (SELECT 1 FROM partman_audit_test_errors WHERE label = 'after_step'),
     'Failure after step: original partition error reaches the caller'
 );
-SELECT is(
-    (SELECT a.status FROM partman.partman_audit a
+SELECT ok(
+    (SELECT a.status = 'RUNNING' AND a.end_time IS NULL FROM partman.partman_audit a
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
        AND a.message = 'PARTMAN CREATE TABLE: ' || current_setting('partman.audit_test_id') || '.failing_id'),
-    'FAILED',
-    'Failure after step: audit is FAILED'
+    'Failure after step: audit remains unchanged by exception-mode failure reporting'
 );
 SELECT is(
     (SELECT s.status FROM partman.partman_audit_step s
      JOIN partman.partman_audit a ON a.audit_id = s.audit_id
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
-       AND s.message LIKE 'ERROR: %'),
-    'CRITICAL',
-    'Failure after step: active step is CRITICAL'
+       AND s.message LIKE 'Creating new partition%'),
+    'PENDING',
+    'Failure after step: active step remains PENDING'
 );
 SELECT is(
-    (SELECT s.message FROM partman.partman_audit_step s
+    (SELECT count(*) FROM partman.partman_audit_step s
      JOIN partman.partman_audit a ON a.audit_id = s.audit_id
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
        AND s.message LIKE 'ERROR: %'),
-    'ERROR: ' || split_part((SELECT error_message FROM partman_audit_test_errors WHERE label = 'after_step'), E'\nCONTEXT:', 1),
-    'Failure after step: original diagnostic is preserved'
+    0::bigint,
+    'Failure after step: original diagnostic is not written to the audit step'
 );
 SELECT is(
     (SELECT count(*) FROM partman.show_partitions(
@@ -222,9 +221,9 @@ SELECT is(
 SELECT is(
     (SELECT count(*) FROM partman.partman_audit a
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
-       AND a.status = 'FAILED' AND a.end_time IS NOT NULL),
+       AND a.status = 'RUNNING' AND a.end_time IS NULL),
     1::bigint,
-    'Failure after step: audit survives the caught exception'
+    'Failure after step: unchanged audit survives the caught exception'
 );
 
 -- NULL partition arrays fail after audit creation but before the first normal step.
@@ -259,14 +258,13 @@ SELECT is(
     'Failure before step: exactly one early diagnostic step is created'
 );
 SELECT ok(
-    (SELECT a.status = 'FAILED' AND s.status = 'CRITICAL'
-       AND s.message = 'ERROR: ' || split_part(e.error_message, E'\nCONTEXT:', 1)
-     FROM partman_audit_test_errors e
-     JOIN partman.partman_audit a ON a.audit_id > :before_no_step
-       AND a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
+    (SELECT a.status = 'RUNNING' AND a.end_time IS NULL AND s.status = 'PENDING'
+       AND s.message = 'EXCEPTION before first step logged'
+     FROM partman.partman_audit a
      JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
-     WHERE e.label = 'before_step'),
-    'Failure before step: atomic failure logging preserves the original diagnostic'
+     WHERE a.audit_id > :before_no_step
+       AND a.part_table = current_setting('partman.audit_test_id') || '.failing_id'),
+    'Failure before step: early diagnostic records remain unchanged by failure reporting'
 );
 
 -- The same failure with logging disabled creates no records and no secondary audit error.
@@ -432,7 +430,7 @@ SELECT is_empty(
     'Constraint drop: actual managed constraint is removed'
 );
 
--- Nested failure reuses and fails only the supplied audit; an unrelated audit is untouched.
+-- Nested failure reuses the supplied audit without modifying it; an unrelated audit is untouched.
 CREATE TABLE :"test_id".nested_json (id bigint NOT NULL, col2 json)
 DISTRIBUTED BY (id) PARTITION BY RANGE (id);
 SELECT partman.create_partition(
@@ -482,18 +480,19 @@ SELECT ok(
     EXISTS (SELECT 1 FROM partman_audit_test_errors WHERE label = 'nested_failure'),
     'Nested failure: original constraint error reaches the caller'
 );
-SELECT is(
-    (SELECT status FROM partman.partman_audit WHERE audit_id = :nested_failure_audit),
-    'FAILED',
-    'Nested failure: supplied audit is marked FAILED'
+SELECT ok(
+    (SELECT status = 'RUNNING' AND end_time IS NULL
+     FROM partman.partman_audit WHERE audit_id = :nested_failure_audit),
+    'Nested failure: supplied audit remains unchanged'
 );
 SELECT ok(
-    (SELECT s.status = 'CRITICAL'
-       AND s.message = 'ERROR: ' || split_part(e.error_message, E'\nCONTEXT:', 1)
+    (SELECT count(*) = 2 AND bool_and(
+        (s.status = 'OK' AND s.message = 'Done') OR
+        (s.status = 'PENDING'
+            AND s.message = 'Applying additional constraints: Applying new constraint on column: col2'))
      FROM partman.partman_audit_step s
-     JOIN partman_audit_test_errors e ON e.label = 'nested_failure'
-     WHERE s.audit_id = :nested_failure_audit AND s.message LIKE 'ERROR: %'),
-    'Nested failure: the reused audit step contains the original diagnostic'
+     WHERE s.audit_id = :nested_failure_audit),
+    'Nested failure: completed and active audit steps retain their expected values'
 );
 SELECT ok(
     (SELECT status = 'RUNNING' AND end_time IS NULL

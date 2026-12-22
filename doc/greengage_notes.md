@@ -43,6 +43,7 @@ pg_prove -d postgres -ovf test/test_ggdb/test-audit-add-step.sql
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-update-step.sql
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-close.sql
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-fail.sql
+test/test_ggdb/test-audit-fail-exception.sh
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-integration.sql
 test/test_ggdb/test-audit-add-step-concurrency.sh
 test/test_ggdb/test-audit-update-step-concurrency.sh

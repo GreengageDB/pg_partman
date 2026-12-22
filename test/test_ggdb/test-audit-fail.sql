@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 SET search_path TO partman, public;
 SET TIME ZONE 'UTC';
-SELECT plan(84);
+SELECT plan(92);
 
 SELECT 'partman_fail_audit_' || pg_backend_pid() || '_' || extract(epoch from clock_timestamp())::bigint AS test_id \gset
 SELECT set_config('partman.audit_test_id', :'test_id', false);
@@ -40,6 +40,8 @@ CREATE TEMP TABLE partman_audit_test_steps_before (
 
 SELECT has_function('partman', 'partman_fail_audit', ARRAY['bigint', 'bigint', 'text', 'boolean'],
     'partman_fail_audit exists with the required signature');
+SELECT hasnt_function('partman', 'partman_fail_audit', ARRAY['bigint', 'bigint', 'text'],
+    'The superseded three-argument function identity is absent');
 
 -- 1. Basic failure without a step preserves the original operation description.
 SELECT partman.partman_add_audit(:'test_id' || ':basic', 'public.basic_table') AS basic_audit \gset
@@ -87,6 +89,48 @@ SELECT ok((SELECT step_id = :with_step_step AND audit_id = :with_step_audit
     'With step: original identifiers are preserved');
 SELECT is((SELECT message FROM partman.partman_audit WHERE audit_id = :with_step_audit),
     :'test_id' || ':with_step', 'With step: parent operation message remains unchanged');
+
+-- Explicit ordinary mode retains autonomous failure logging.
+SELECT partman.partman_add_audit(:'test_id' || ':explicit_ordinary') AS explicit_ordinary_audit \gset
+SELECT partman.partman_add_audit_step(:explicit_ordinary_audit, 'explicit_ordinary_before') AS explicit_ordinary_step \gset
+INSERT INTO partman_audit_test_ids VALUES ('explicit_ordinary_parent', :explicit_ordinary_audit, NULL);
+INSERT INTO partman_audit_test_ids VALUES ('explicit_ordinary_step', :explicit_ordinary_audit, :explicit_ordinary_step);
+SELECT partman.partman_fail_audit(:explicit_ordinary_audit, :explicit_ordinary_step,
+    'Ordinary failure', p_from_exception => false);
+SELECT ok((SELECT status = 'FAILED' AND end_time IS NOT NULL
+    FROM partman.partman_audit WHERE audit_id = :explicit_ordinary_audit),
+    'Explicit ordinary mode: audit is FAILED with a completion timestamp');
+SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :explicit_ordinary_step),
+    'CRITICAL', 'Explicit ordinary mode: specified step is CRITICAL');
+SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :explicit_ordinary_step),
+    'Ordinary failure', 'Explicit ordinary mode: supplied diagnostic is preserved');
+
+-- Explicit exception mode only warns and leaves both existing records unchanged.
+SELECT partman.partman_add_audit(:'test_id' || ':explicit_exception') AS explicit_exception_audit \gset
+SELECT partman.partman_add_audit_step(:explicit_exception_audit, 'explicit_exception_before') AS explicit_exception_step \gset
+INSERT INTO partman_audit_test_ids VALUES ('explicit_exception_parent', :explicit_exception_audit, NULL);
+INSERT INTO partman_audit_test_ids VALUES ('explicit_exception_step', :explicit_exception_audit, :explicit_exception_step);
+INSERT INTO partman_audit_test_parents_before
+SELECT 'explicit_exception', a.* FROM partman.partman_audit a WHERE a.audit_id = :explicit_exception_audit;
+INSERT INTO partman_audit_test_steps_before
+SELECT 'explicit_exception', s.* FROM partman.partman_audit_step s WHERE s.step_id = :explicit_exception_step;
+SELECT partman.partman_fail_audit(:explicit_exception_audit, :explicit_exception_step,
+    'Exception failure', p_from_exception => true);
+SELECT ok((SELECT a.audit_time = b.audit_time AND a.part_table IS NOT DISTINCT FROM b.part_table
+        AND a.message IS NOT DISTINCT FROM b.message AND a.status = b.status
+        AND a.end_time IS NOT DISTINCT FROM b.end_time
+    FROM partman.partman_audit a JOIN partman_audit_test_parents_before b
+        ON b.audit_id = a.audit_id AND b.label = 'explicit_exception'),
+    'Explicit exception mode: parent audit remains unchanged');
+SELECT ok((SELECT s.audit_id = b.audit_id AND s.message IS NOT DISTINCT FROM b.message
+        AND s.status = b.status AND s.step_time = b.step_time
+    FROM partman.partman_audit_step s JOIN partman_audit_test_steps_before b
+        ON b.step_id = s.step_id AND b.label = 'explicit_exception'),
+    'Explicit exception mode: audit step remains unchanged');
+SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :explicit_exception_audit),
+    1::bigint, 'Explicit exception mode: no additional audit record is created');
+SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE audit_id = :explicit_exception_audit),
+    1::bigint, 'Explicit exception mode: no additional audit step is created');
 
 -- 3. A NULL diagnostic marks the step critical without erasing its existing message.
 SELECT partman.partman_add_audit(:'test_id' || ':null_message') AS null_message_audit \gset
@@ -159,11 +203,15 @@ SELECT ok((SELECT status = 'PENDING' AND message = 'rollback_3_before'
     FROM partman.partman_audit_step WHERE step_id = :rollback_step_3),
     'Rollback: unrelated pending step remains pending');
 
--- 7. Logging in an exception handler persists and bare RAISE preserves the original error.
+-- 7. Exception-mode logging warns without audit updates; bare RAISE preserves the original error.
 SELECT partman.partman_add_audit(:'test_id' || ':exception') AS exception_audit \gset
 SELECT partman.partman_add_audit_step(:exception_audit, 'exception_before') AS exception_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('exception_parent', :exception_audit, NULL);
 INSERT INTO partman_audit_test_ids VALUES ('exception_step', :exception_audit, :exception_step);
+INSERT INTO partman_audit_test_parents_before
+SELECT 'exception', a.* FROM partman.partman_audit a WHERE a.audit_id = :exception_audit;
+INSERT INTO partman_audit_test_steps_before
+SELECT 'exception', s.* FROM partman.partman_audit_step s WHERE s.step_id = :exception_step;
 DO $$
 DECLARE
     v_audit_id bigint := (SELECT audit_id FROM partman_audit_test_ids WHERE label = 'exception_parent');
@@ -189,15 +237,21 @@ SELECT is((SELECT sqlstate FROM partman_audit_test_errors WHERE label = 'origina
     '22012', 'Exception: original SQLSTATE reaches the caller');
 SELECT is((SELECT error_message FROM partman_audit_test_errors WHERE label = 'original_exception'),
     'division by zero', 'Exception: original message reaches the caller');
-SELECT ok((SELECT status = 'FAILED' AND end_time IS NOT NULL
-    FROM partman.partman_audit WHERE audit_id = :exception_audit),
-    'Exception: FAILED audit survives original exception propagation');
-SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :exception_step),
-    'CRITICAL', 'Exception: CRITICAL step survives original exception propagation');
-SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :exception_step),
-    'ERROR: division by zero', 'Exception: original diagnostic is preserved in the step');
+SELECT ok((SELECT a.audit_time = b.audit_time AND a.part_table IS NOT DISTINCT FROM b.part_table
+        AND a.message IS NOT DISTINCT FROM b.message AND a.status = b.status
+        AND a.end_time IS NOT DISTINCT FROM b.end_time
+    FROM partman.partman_audit a JOIN partman_audit_test_parents_before b
+        ON b.audit_id = a.audit_id AND b.label = 'exception'),
+    'Exception: parent audit remains unchanged after original exception propagation');
+SELECT ok((SELECT s.audit_id = b.audit_id AND s.message IS NOT DISTINCT FROM b.message
+        AND s.status = b.status AND s.step_time = b.step_time
+    FROM partman.partman_audit_step s JOIN partman_audit_test_steps_before b
+        ON b.step_id = s.step_id AND b.label = 'exception'),
+    'Exception: audit step remains unchanged after original exception propagation');
+SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE audit_id = :exception_audit),
+    1::bigint, 'Exception: no additional audit step is created');
 
--- 8. An exception before the first step uses parent-only diagnostic logging.
+-- 8. An exception before the first step warns without parent-only diagnostic logging.
 SELECT partman.partman_add_audit(:'test_id' || ':exception_no_step') AS exception_no_step_audit \gset
 INSERT INTO partman_audit_test_ids VALUES ('exception_no_step', :exception_no_step_audit, NULL);
 DO $$
@@ -222,16 +276,16 @@ END
 $$;
 SELECT is((SELECT sqlstate FROM partman_audit_test_errors WHERE label = 'exception_no_step'),
     '22012', 'Exception before step: original SQLSTATE is preserved');
-SELECT ok((SELECT status = 'FAILED' AND end_time IS NOT NULL
+SELECT ok((SELECT status = 'RUNNING' AND end_time IS NULL
     FROM partman.partman_audit WHERE audit_id = :exception_no_step_audit),
-    'Exception before step: parent-only failure is persisted');
+    'Exception before step: parent audit remains unchanged');
 SELECT is((SELECT message FROM partman.partman_audit WHERE audit_id = :exception_no_step_audit),
-    :'test_id' || ':exception_no_step' || E'\nERROR: division by zero',
-    'Exception before step: original operation and diagnostic are preserved');
+    :'test_id' || ':exception_no_step',
+    'Exception before step: original operation description is preserved');
 SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE audit_id = :exception_no_step_audit),
     0::bigint, 'Exception before step: no step is invented');
 
--- 9. A secondary logging failure cannot replace the original exception in exception mode.
+-- 9. Invalid identifiers in exception mode cannot replace the original exception.
 SELECT partman.partman_add_audit(:'test_id' || ':secondary_true') AS secondary_true_audit \gset
 SELECT partman.partman_add_audit_step(:secondary_true_audit, 'secondary_true_before') AS secondary_true_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('secondary_true_parent', :secondary_true_audit, NULL);

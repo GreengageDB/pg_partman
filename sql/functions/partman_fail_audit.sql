@@ -76,6 +76,11 @@ DECLARE
     v_dblink_schema text;
     v_remote_query text;
 BEGIN
+    IF p_from_exception THEN
+        RAISE WARNING '%', p_message;
+        RETURN;
+    END IF;
+
     IF coalesce(current_setting('gp_role', true), 'dispatch') <> 'dispatch' THEN
         RAISE EXCEPTION 'partman_fail_audit() must be executed through the Greengage coordinator';
     END IF;
@@ -106,11 +111,5 @@ BEGIN
     IF v_result IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION 'Audit failure returned an invalid result: %', v_result;
     END IF;
-EXCEPTION WHEN OTHERS THEN
-    IF coalesce(p_from_exception, false) THEN
-        RAISE WARNING 'partman_fail_audit() could not record failure: %', SQLERRM;
-        RETURN;
-    END IF;
-    RAISE;
 END
 $$;
