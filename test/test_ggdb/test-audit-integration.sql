@@ -1,4 +1,4 @@
--- pg_partman in partman, dblink in dblink, pgTAP in public; BGW and pg_jobmon absent.
+-- pg_partman in partman, pgTAP in public; BGW, dblink and pg_jobmon absent.
 -- Run via pg_prove/psql in autocommit mode. Procedures in this test commit.
 -- Use a fresh test database; the test removes only the audit IDs it creates.
 \set ON_ERROR_STOP on
@@ -80,8 +80,7 @@ SELECT ok(
     'Successful creation: real child partitions exist'
 );
 
--- Disabled logging must not need an autonomous connection, including nested creation.
-SELECT set_config('pg_partman.audit_conninfo', 'host=/tmp port=1 connect_timeout=1', false);
+-- Disabled logging creates no records, including nested creation.
 CREATE TABLE :"test_id".disabled_id (id bigint NOT NULL)
 DISTRIBUTED BY (id) PARTITION BY RANGE (id);
 SELECT partman.create_partition(
@@ -92,11 +91,10 @@ SELECT partman.create_partition(
     , p_premake := 1
     , p_jobmon := false
 );
-RESET pg_partman.audit_conninfo;
 SELECT ok(
     (SELECT count(*) > 0 FROM partman.show_partitions(
         current_setting('partman.audit_test_id') || '.disabled_id')),
-    'Disabled logging: partition creation succeeds with an unreachable audit connection'
+    'Disabled logging: partition creation succeeds without audit logging'
 );
 SELECT is(
     (SELECT count(*) FROM partman.partman_audit
@@ -112,7 +110,7 @@ SELECT is(
     'Disabled logging: no audit steps are created'
 );
 
--- A successful operation inside a rolled-back transaction leaves committed audit history.
+-- A successful operation and its local audit history roll back together.
 CREATE TABLE :"test_id".rollback_anchor (id integer) DISTRIBUTED BY (id);
 BEGIN;
 CREATE TABLE :"test_id".rollback_parent (id bigint NOT NULL)
@@ -143,16 +141,16 @@ SELECT is_empty(
 );
 SELECT is(
     (SELECT count(*) FROM partman.partman_audit
-     WHERE part_table = current_setting('partman.audit_test_id') || '.rollback_parent'
-       AND status = 'OK' AND end_time IS NOT NULL),
-    2::bigint,
-    'Explicit rollback: successful autonomous audits and completion status survive'
+     WHERE part_table = current_setting('partman.audit_test_id') || '.rollback_parent'),
+    0::bigint,
+    'Explicit rollback: successful local audits roll back with their operation'
 );
-SELECT ok(
-    (SELECT count(*) >= 2 FROM partman.partman_audit_step s
+SELECT is(
+    (SELECT count(*) FROM partman.partman_audit_step s
      JOIN partman.partman_audit a ON a.audit_id = s.audit_id
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.rollback_parent'),
-    'Explicit rollback: autonomous steps survive'
+    0::bigint,
+    'Explicit rollback: local steps roll back with their operation'
 );
 
 -- Real ID partition attachment failure after audit and step initialization.
@@ -191,18 +189,17 @@ SELECT ok(
     'Failure after step: original partition error reaches the caller'
 );
 SELECT ok(
-    (SELECT a.status = 'RUNNING' AND a.end_time IS NULL FROM partman.partman_audit a
+    NOT EXISTS (SELECT 1 FROM partman.partman_audit a
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
        AND a.message = 'PARTMAN CREATE TABLE: ' || current_setting('partman.audit_test_id') || '.failing_id'),
-    'Failure after step: audit remains unchanged by exception-mode failure reporting'
+    'Failure after step: audit rolls back with the failed subtransaction'
 );
-SELECT is(
-    (SELECT s.status FROM partman.partman_audit_step s
+SELECT ok(
+    NOT EXISTS (SELECT 1 FROM partman.partman_audit_step s
      JOIN partman.partman_audit a ON a.audit_id = s.audit_id
      WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
        AND s.message LIKE 'Creating new partition%'),
-    'PENDING',
-    'Failure after step: active step remains PENDING'
+    'Failure after step: active step rolls back'
 );
 SELECT is(
     (SELECT count(*) FROM partman.partman_audit_step s
@@ -220,10 +217,9 @@ SELECT is(
 );
 SELECT is(
     (SELECT count(*) FROM partman.partman_audit a
-     WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'
-       AND a.status = 'RUNNING' AND a.end_time IS NULL),
-    1::bigint,
-    'Failure after step: unchanged audit survives the caught exception'
+     WHERE a.part_table = current_setting('partman.audit_test_id') || '.failing_id'),
+    0::bigint,
+    'Failure after step: no partial audit survives the caught exception'
 );
 
 -- NULL partition arrays fail after audit creation but before the first normal step.
@@ -258,11 +254,10 @@ SELECT is(
     'Failure before step: no synthetic early diagnostic step is created'
 );
 SELECT ok(
-    (SELECT a.status = 'RUNNING' AND a.end_time IS NULL
-     FROM partman.partman_audit a
+    NOT EXISTS (SELECT 1 FROM partman.partman_audit a
      WHERE a.audit_id > :before_no_step
        AND a.part_table = current_setting('partman.audit_test_id') || '.failing_id'),
-    'Failure before step: audit remains unchanged by exception-mode failure reporting'
+    'Failure before step: partial audit rolls back'
 );
 
 -- A type mismatch fails after logging is enabled but before an audit ID is assigned.
@@ -318,7 +313,6 @@ UPDATE partman.part_config SET jobmon = false
 WHERE parent_table = current_setting('partman.audit_test_id') || '.failing_id';
 SELECT coalesce(max(audit_id), 0) AS before_disabled_failure
 FROM partman.partman_audit \gset
-SELECT set_config('pg_partman.audit_conninfo', 'host=/tmp port=1 connect_timeout=1', false);
 DO $$
 DECLARE
     v_state text;
@@ -334,7 +328,6 @@ BEGIN
     END;
 END
 $$;
-RESET pg_partman.audit_conninfo;
 SELECT is(
     (SELECT error_message FROM partman_audit_test_errors WHERE label = 'disabled_failure'),
     (SELECT error_message FROM partman_audit_test_errors WHERE label = 'before_step'),
@@ -532,13 +525,9 @@ SELECT ok(
     'Nested failure: supplied audit remains unchanged'
 );
 SELECT ok(
-    (SELECT count(*) = 2 AND bool_and(
-        (s.status = 'OK' AND s.message = 'Done') OR
-        (s.status = 'PENDING'
-            AND s.message = 'Applying additional constraints: Applying new constraint on column: col2'))
-     FROM partman.partman_audit_step s
+    NOT EXISTS (SELECT 1 FROM partman.partman_audit_step s
      WHERE s.audit_id = :nested_failure_audit),
-    'Nested failure: completed and active audit steps retain their expected values'
+    'Nested failure: steps from the failed nested operation roll back'
 );
 SELECT ok(
     (SELECT status = 'RUNNING' AND end_time IS NULL

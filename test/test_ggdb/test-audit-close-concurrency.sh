@@ -76,7 +76,7 @@ if ! query "SELECT partman.partman_add_audit_step(audit_id, '$test_id:step_' || 
     exit 1
 fi
 
-# Keep one caller transaction open after its autonomous close. Other sessions must
+# Keep one caller transaction open after its local close. Other sessions must
 # still close their independent audits within the per-call timeout.
 timeout "$TIMEOUT" "${psql_command[@]}" >"$work_dir/held" 2>"$work_dir/held.error" <<SQL &
 BEGIN;
@@ -110,19 +110,19 @@ ok "$independent_valid" 'Concurrent independent audits: all closes completed whi
 independent_final=$(query "SELECT count(*) = 3 FROM partman.partman_audit
     WHERE audit_id IN ($independent_1, $independent_2, $independent_3)
         AND status = 'OK' AND end_time IS NOT NULL")
-ok_result "$independent_final" 'Concurrent independent audits: every autonomous status and timestamp is visible'
+ok_result "$independent_final" 'Concurrent independent audits: every committed status and timestamp is visible'
 
 held_status=0
 wait "$held_pid" || held_status=$?
 ok "$held_status" 'Open caller: close and subsequent rollback completed without blocking'
 
-held_final=$(query "SELECT status = 'OK' AND end_time IS NOT NULL
+held_final=$(query "SELECT status = 'RUNNING' AND end_time IS NULL
     FROM partman.partman_audit WHERE audit_id = $held_audit")
-ok_result "$held_final" 'Open caller: autonomous close survives rollback'
+ok_result "$held_final" 'Open caller: local close rolls back with the caller'
 
-timestamps=$(query "SELECT count(*) = 4 FROM partman.partman_audit
+timestamps=$(query "SELECT count(*) = 3 FROM partman.partman_audit
     WHERE audit_id IN ($audits) AND status = 'OK' AND end_time >= audit_time")
-ok_result "$timestamps" 'Concurrent execution: all four audits have coherent final values'
+ok_result "$timestamps" 'Concurrent execution: all three committed audits have coherent final values'
 
 steps=$(query "SELECT count(*) = 4 FROM partman.partman_audit_step
     WHERE audit_id IN ($audits) AND status = 'PENDING'

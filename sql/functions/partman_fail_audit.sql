@@ -73,8 +73,6 @@ CREATE FUNCTION @extschema@.partman_fail_audit(
     AS $$
 DECLARE
     v_result integer;
-    v_dblink_schema text;
-    v_remote_query text;
 BEGIN
     IF p_from_exception THEN
         RAISE WARNING '%', p_message;
@@ -85,28 +83,7 @@ BEGIN
         RAISE EXCEPTION 'partman_fail_audit() must be executed through the Greengage coordinator';
     END IF;
 
-    SELECT n.nspname INTO v_dblink_schema
-    FROM pg_catalog.pg_extension e
-    JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-    WHERE e.extname = 'dblink';
-
-    IF v_dblink_schema IS NULL THEN
-        RAISE EXCEPTION 'The dblink extension is required for audit';
-    END IF;
-
-    v_remote_query := format(
-        'SELECT @extschema@._partman_fail_audit(%L, %L, %L)'
-        , p_audit_id
-        , p_step_id
-        , p_message
-    );
-
-    EXECUTE format(
-        'SELECT result FROM %I.dblink(%L, %L, true) AS t (result integer)'
-        , v_dblink_schema
-        , @extschema@._partman_audit_conninfo()
-        , v_remote_query
-    ) INTO STRICT v_result;
+    v_result := @extschema@._partman_fail_audit(p_audit_id, p_step_id, p_message);
 
     IF v_result IS DISTINCT FROM 1 THEN
         RAISE EXCEPTION 'Audit failure returned an invalid result: %', v_result;

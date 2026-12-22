@@ -473,11 +473,11 @@ LOOP
         UPDATE @extschema@.part_config
             SET maintenance_last_run = NULL   -- mark as not maintained this tick
             WHERE parent_table = v_row.parent_table;
-        RAISE WARNING 'pg_partman maintenance skipped partition set for parent table %: %
+        RAISE WARNING 'pg_partman maintenance failed for parent table %: %
 CONTEXT: %
 DETAIL: %
 HINT: %', v_row.parent_table, ex_message, ex_context, ex_detail, ex_hint;
-        CONTINUE;
+        RAISE;
     END;
 END LOOP; -- end of main loop through part_config
 

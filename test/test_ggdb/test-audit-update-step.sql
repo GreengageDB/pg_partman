@@ -1,10 +1,10 @@
--- pg_partman in partman, dblink in dblink, pgTAP in public; BGW disabled.
--- Run via pg_prove/psql in autocommit mode. Audit records commit independently.
+-- pg_partman in partman, pgTAP in public; BGW and dblink disabled.
+-- Run via pg_prove/psql in autocommit mode. Audit records use caller transactions.
 -- Use a fresh test database; the test removes only the audit and step IDs it creates.
 \set ON_ERROR_STOP on
 SET search_path TO partman, public;
 SET TIME ZONE 'UTC';
-SELECT plan(64);
+SELECT plan(60);
 
 SELECT 'partman_update_audit_step_' || pg_backend_pid() || '_' || extract(epoch from clock_timestamp())::bigint AS test_id \gset
 SELECT set_config('partman.audit_test_id', :'test_id', false);
@@ -134,7 +134,7 @@ SELECT is((SELECT count(*) FROM partman.partman_audit_step
     WHERE step_id IN (:isolation_step_a1, :isolation_step_a2, :isolation_step_b1)),
     3::bigint, 'Isolation: no records added or removed');
 
--- Caller rollback: the autonomous update survives while the ordinary insert rolls back.
+-- Caller rollback: the update and ordinary insert roll back together.
 SELECT partman.partman_add_audit(:'test_id' || ':rollback_parent') AS rollback_audit \gset
 SELECT partman.partman_add_audit_step(:rollback_audit, 'rollback_before') AS rollback_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('rollback_parent', :rollback_audit, NULL);
@@ -145,16 +145,16 @@ SELECT partman.partman_update_audit_step(:rollback_step, 'OK', 'rollback_after')
 ROLLBACK;
 SELECT is((SELECT count(*) FROM partman_audit_test_data), 0::bigint,
     'Rollback: ordinary data modification rolled back');
-SELECT ok((SELECT status = 'OK' AND message = 'rollback_after'
+SELECT ok((SELECT status = 'PENDING' AND message = 'rollback_before'
     FROM partman.partman_audit_step WHERE step_id = :rollback_step),
-    'Rollback: updated status and message survive');
+    'Rollback: original status and message are restored');
 SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :rollback_audit),
     1::bigint, 'Rollback: parent audit remains');
 SELECT is((SELECT count(*) FROM partman.partman_audit_step
     WHERE step_id = :rollback_step AND audit_id = :rollback_audit),
     1::bigint, 'Rollback: original step and parent relationship remain');
 
--- Complete workflow: all three autonomous calls work inside one uncommitted transaction.
+-- Complete workflow: all three local calls roll back with their transaction.
 BEGIN;
 SELECT partman.partman_add_audit(:'test_id' || ':workflow_parent') AS workflow_audit \gset
 SELECT partman.partman_add_audit_step(:workflow_audit, 'workflow_before') AS workflow_step \gset
@@ -163,18 +163,19 @@ ROLLBACK;
 INSERT INTO partman_audit_test_ids VALUES ('workflow_parent', :workflow_audit, NULL);
 INSERT INTO partman_audit_test_ids VALUES ('workflow_step', :workflow_audit, :workflow_step);
 SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :workflow_audit),
-    1::bigint, 'Workflow: audit created in the rolled-back transaction survives');
+    0::bigint, 'Workflow: audit created in the rolled-back transaction is removed');
 SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE step_id = :workflow_step),
-    1::bigint, 'Workflow: step created in the rolled-back transaction survives');
-SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :workflow_step),
-    'OK', 'Workflow: latest status survives caller rollback');
-SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :workflow_step),
-    'workflow_after', 'Workflow: latest message survives caller rollback');
-SELECT is((SELECT audit_id FROM partman.partman_audit_step WHERE step_id = :workflow_step),
-    CAST(:workflow_audit AS bigint), 'Workflow: autonomous records retain their relationship');
+    0::bigint, 'Workflow: step created in the rolled-back transaction is removed');
+SELECT ok((SELECT status FROM partman.partman_audit_step WHERE step_id = :workflow_step) IS NULL,
+    'Workflow: latest status rolls back with the caller');
+SELECT ok((SELECT message FROM partman.partman_audit_step WHERE step_id = :workflow_step) IS NULL,
+    'Workflow: latest message rolls back with the caller');
+SELECT is((SELECT count(*) FROM partman.partman_audit_step
+    WHERE step_id = :workflow_step AND audit_id = :workflow_audit),
+    0::bigint, 'Workflow: no rolled-back records retain a relationship');
 
--- Exception handling: update with SQLERRM, rethrow, and verify the original SQLSTATE and
--- diagnostic message reach the outer caller while the CRITICAL update remains committed.
+-- Exception handling: the original SQLSTATE and message reach the outer caller,
+-- while the update inside the failed subtransaction rolls back.
 SELECT partman.partman_add_audit(:'test_id' || ':exception_parent') AS exception_audit \gset
 SELECT partman.partman_add_audit_step(:exception_audit, 'exception_before') AS exception_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('exception_parent', :exception_audit, NULL);
@@ -207,12 +208,11 @@ SELECT is((SELECT error_message FROM partman_audit_test_errors WHERE label = 'or
 SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :exception_audit),
     1::bigint, 'Exception: audit exists after the exception subtransaction rolls back');
 SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :exception_step),
-    'CRITICAL', 'Exception: CRITICAL status survives exception propagation');
+    'PENDING', 'Exception: CRITICAL status rolls back with the failed subtransaction');
 SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :exception_step),
-    (SELECT error_message FROM partman_audit_test_errors WHERE label = 'original_exception'),
-    'Exception: SQLERRM diagnostic message is preserved');
+    'exception_before', 'Exception: original step message is restored');
 
--- Subtransaction rollback: a later caught exception does not undo the autonomous update.
+-- Subtransaction rollback: a later caught exception also rolls back the update.
 DO $$
 DECLARE
     v_step_id bigint := (SELECT step_id FROM partman_audit_test_ids WHERE label = 'basic_step');
@@ -226,39 +226,26 @@ BEGIN
 END
 $$;
 SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :basic_step),
-    'WARNING', 'Subtransaction: updated status survives caught exception');
+    'CRITICAL', 'Subtransaction: status from before the failed subtransaction is restored');
 SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :basic_step),
-    'subtransaction_after', 'Subtransaction: updated message survives caught exception');
+    :'test_id' || ':repeated_3', 'Subtransaction: message from before the failed subtransaction is restored');
 
--- Cross-session visibility: a second connection sees the update before and after the
--- caller's open transaction rolls back.
+-- The owning transaction sees its update before rollback and the original values afterward.
 SELECT partman.partman_add_audit(:'test_id' || ':visibility_parent') AS visibility_audit \gset
 SELECT partman.partman_add_audit_step(:visibility_audit, 'visibility_before') AS visibility_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('visibility_parent', :visibility_audit, NULL);
 INSERT INTO partman_audit_test_ids VALUES ('visibility_step', :visibility_audit, :visibility_step);
 BEGIN;
 SELECT partman.partman_update_audit_step(:visibility_step, 'OK', 'visibility_after');
-SELECT status AS visible_status_before, message AS visible_message_before
-FROM dblink.dblink(
-    partman._partman_audit_conninfo(),
-    format('SELECT status, message FROM partman.partman_audit_step WHERE step_id = %s', :visibility_step),
-    true
-) AS t (status text, message text) \gset
-SELECT is(CAST(:'visible_status_before' AS text), 'OK',
-    'Visibility: second session sees status before caller rollback');
-SELECT is(CAST(:'visible_message_before' AS text), 'visibility_after',
-    'Visibility: second session sees message before caller rollback');
+SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'OK',
+    'Visibility: owning transaction sees updated status before rollback');
+SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'visibility_after',
+    'Visibility: owning transaction sees updated message before rollback');
 ROLLBACK;
-SELECT status AS visible_status_after, message AS visible_message_after
-FROM dblink.dblink(
-    partman._partman_audit_conninfo(),
-    format('SELECT status, message FROM partman.partman_audit_step WHERE step_id = %s', :visibility_step),
-    true
-) AS t (status text, message text) \gset
-SELECT is(CAST(:'visible_status_after' AS text), 'OK',
-    'Visibility: status remains visible after caller rollback');
-SELECT is(CAST(:'visible_message_after' AS text), 'visibility_after',
-    'Visibility: message remains visible after caller rollback');
+SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'PENDING',
+    'Visibility: original status is restored after caller rollback');
+SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'visibility_before',
+    'Visibility: original message is restored after caller rollback');
 
 -- Timestamp correctness: repeated identical updates in one transaction and PL/pgSQL
 -- invocation record increasing clock_timestamp() values separated by real delays.
@@ -381,34 +368,7 @@ SELECT ok((SELECT message IS NULL FROM partman.partman_audit_step WHERE step_id 
 SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE step_id = :invalid_step),
     1::bigint, 'Invalid arguments: NULL values update the existing step only');
 
--- Connection failure: propagate the connection error without changing the step or
--- leaking a named connection, then allow subsequent calls after resetting configuration.
-INSERT INTO partman_audit_test_before
-SELECT 'connection', s.* FROM partman.partman_audit_step s WHERE s.step_id = :invalid_step;
-SELECT set_config('pg_partman.audit_conninfo', 'host=/tmp port=1 connect_timeout=1', false);
-DO $$
-DECLARE
-    v_step_id bigint := (SELECT step_id FROM partman_audit_test_ids WHERE label = 'invalid_step');
-BEGIN
-    BEGIN
-        PERFORM partman.partman_update_audit_step(v_step_id, 'OK', 'connection_failure');
-    EXCEPTION WHEN OTHERS THEN
-        INSERT INTO partman_audit_test_errors VALUES ('connection_failure', SQLSTATE, SQLERRM);
-    END;
-END
-$$;
-RESET pg_partman.audit_conninfo;
-SELECT ok(EXISTS (SELECT 1 FROM partman_audit_test_errors WHERE label = 'connection_failure'),
-    'Connection failure: error is reported to the caller');
-SELECT ok((SELECT s.audit_id = b.audit_id AND s.message IS NOT DISTINCT FROM b.message
-        AND s.status IS NOT DISTINCT FROM b.status AND s.step_time = b.step_time
-    FROM partman.partman_audit_step s
-    JOIN partman_audit_test_before b ON b.step_id = s.step_id AND b.label = 'connection'),
-    'Connection failure: no update or transactional fallback occurs');
-SELECT ok(coalesce(array_length(dblink.dblink_get_connections(), 1), 0) = 0,
-    'Connection failure: no named dblink connections leaked');
-
--- Coordinator guard: segment execution is rejected before an autonomous update.
+-- Coordinator guard: segment execution is rejected before a local update.
 SELECT partman.partman_add_audit(:'test_id' || ':segment_parent') AS segment_audit \gset
 SELECT partman.partman_add_audit_step(:segment_audit, 'segment_before') AS segment_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('segment_parent', :segment_audit, NULL);
@@ -481,8 +441,7 @@ SELECT ok(to_regclass('partman.partman_audit_step') IS NOT NULL,
 SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE step_id = :message_step),
     1::bigint, 'Messages: every value replaced the same step record');
 
--- Cleanup: autonomous records survive rollback, so remove exactly the step IDs first,
--- then exactly the parent audit IDs tracked by this test.
+-- Cleanup: remove exactly the step IDs first, then the parent audit IDs tracked here.
 DELETE FROM partman.partman_audit_step
 WHERE step_id IN (SELECT step_id FROM partman_audit_test_ids WHERE step_id IS NOT NULL);
 DELETE FROM partman.partman_audit
@@ -493,7 +452,4 @@ SELECT is((SELECT count(*) FROM partman.partman_audit_step s
 SELECT is((SELECT count(*) FROM partman.partman_audit a
     JOIN partman_audit_test_ids i ON i.audit_id = a.audit_id), 0::bigint,
     'Cleanup: all test-created audit IDs were removed');
-SELECT ok(coalesce(array_length(dblink.dblink_get_connections(), 1), 0) = 0,
-    'Success and failure: no named connections remain');
-
 SELECT * FROM finish();

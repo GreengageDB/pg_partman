@@ -80,7 +80,7 @@ if ! created_steps=$(query "SELECT
 fi
 IFS='|' read -r held_step independent_step_1 independent_step_2 independent_step_3 <<< "$created_steps"
 
-# Keep one caller transaction open after its autonomous failure. Other sessions must
+# Keep one caller transaction open after its local failure. Other sessions must
 # still fail their independent audits within the per-call timeout.
 timeout "$TIMEOUT" "${psql_command[@]}" >"$work_dir/held" 2>"$work_dir/held.error" <<SQL &
 BEGIN;
@@ -116,32 +116,31 @@ ok "$independent_valid" 'Concurrent independent audits: all failures completed w
 independent_final=$(query "SELECT count(*) = 3 FROM partman.partman_audit
     WHERE audit_id IN ($independent_1, $independent_2, $independent_3)
         AND status = 'FAILED' AND end_time IS NOT NULL")
-ok_result "$independent_final" 'Concurrent independent audits: every autonomous status and timestamp is visible'
+ok_result "$independent_final" 'Concurrent independent audits: every committed status and timestamp is visible'
 
 held_status=0
 wait "$held_pid" || held_status=$?
 ok "$held_status" 'Open caller: failure logging and subsequent rollback completed without blocking'
 
-held_final=$(query "SELECT status = 'FAILED' AND end_time IS NOT NULL
+held_final=$(query "SELECT status = 'RUNNING' AND end_time IS NULL
     FROM partman.partman_audit WHERE audit_id = $held_audit")
-ok_result "$held_final" 'Open caller: autonomous failure survives rollback'
+ok_result "$held_final" 'Open caller: local failure rolls back with the caller'
 
-steps=$(query "SELECT count(*) = 4 FROM partman.partman_audit_step s
+steps=$(query "SELECT count(*) = 3 FROM partman.partman_audit_step s
     JOIN (VALUES
-        ($held_step, $held_audit, '$test_id:held_diagnostic'),
         ($independent_step_1, $independent_1, '$test_id:independent_1_diagnostic'),
         ($independent_step_2, $independent_2, '$test_id:independent_2_diagnostic'),
         ($independent_step_3, $independent_3, '$test_id:independent_3_diagnostic')
     ) AS expected (step_id, audit_id, message) ON expected.step_id = s.step_id
     WHERE s.audit_id = expected.audit_id AND s.status = 'CRITICAL'
         AND s.message = expected.message AND s.step_time IS NOT NULL")
-ok_result "$steps" 'Concurrent execution: every diagnostic remains associated with its own audit and step'
+ok_result "$steps" 'Concurrent execution: every committed diagnostic remains associated with its own audit and step'
 
-coherent=$(query "SELECT count(*) = 4 FROM partman.partman_audit a
+coherent=$(query "SELECT count(*) = 3 FROM partman.partman_audit a
     JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
     WHERE a.audit_id IN ($audits) AND a.status = 'FAILED' AND a.end_time >= a.audit_time
         AND s.status = 'CRITICAL' AND s.step_time IS NOT NULL")
-ok_result "$coherent" 'Concurrent execution: all parent and step updates are complete and coherent'
+ok_result "$coherent" 'Concurrent execution: all committed parent and step updates are complete and coherent'
 
 record_count=$(query "SELECT
     (SELECT count(*) FROM partman.partman_audit WHERE audit_id IN ($audits)) = 4 AND

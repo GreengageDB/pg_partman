@@ -40,8 +40,7 @@ in `test/README_test.md`; the essentials:
   otherwise.
 - Tests assume `pg_partman` is installed to schema `partman` and pgTAP to `public`; each test file has a
   config block at the top if a different setup is needed.
-- Run the whole top-level suite with `pg_prove` (rolled back in a transaction, so side-effect free except
-  autonomous audit logging, which must be explicitly cleaned up):
+- Run the whole top-level suite with `pg_prove` (rolled back in a transaction, including local audit logging):
   ```sh
   pg_prove -ovf /path/to/pg_partman/test/*.sql
   ```
@@ -82,8 +81,8 @@ plus shared helpers:
   tables.
 - `run_maintenance` (and `run_maintenance_proc`) — the periodic driver: premakes upcoming children, applies
   retention. This is what the BGW calls on its interval, and what an external scheduler would call instead
-  of running the BGW. As of 5.5.0, a failure in one partition set's maintenance no longer aborts maintenance
-  for other partition sets — it's logged as a warning and that set's `part_config.last_run` is cleared.
+  of running the BGW. The procedure commits each successful set, commits a consolidated failure audit,
+  stops at the failed set, and propagates the maintenance error.
 - `partition_data_time` / `partition_data_id` (and their `_proc`/`partition_data_async` procedure forms) —
   move existing rows from a non-partitioned (or default) table into the correct child partitions in
   batches.
@@ -99,7 +98,7 @@ plus shared helpers:
 
 **Background worker (`src/pg_partman_bgw.c`).** A C bgworker loaded via `shared_preload_libraries`. Reads
 GUCs (`pg_partman_bgw.interval`, `.role`, `.dbname`, `.analyze`, `.jobmon`, `.maintenance_wait`) and, per
-configured database, connects as `pg_partman_bgw.role` and calls `run_maintenance()` on its interval.
+configured database, connects as `pg_partman_bgw.role` and calls `run_maintenance_proc()` on its interval.
 `pg_partman_bgw.role` intentionally has no safe default that resolves to a superuser — since 5.5.0 it
 defaults to a nonexistent placeholder (`partman_maintainer`) rather than silently running as whatever role
 started the cluster, so operators are forced to configure a properly-scoped, non-superuser role (see

@@ -49,30 +49,12 @@ CREATE FUNCTION @extschema@.partman_add_audit_step(
     AS $$
 DECLARE
     v_step_id bigint;
-    v_dblink_schema text;
-    v_remote_query text;
 BEGIN
     IF coalesce(current_setting('gp_role', true), 'dispatch') <> 'dispatch' THEN
         RAISE EXCEPTION 'partman_add_audit_step() must be executed through the Greengage coordinator';
     END IF;
 
-    SELECT n.nspname INTO v_dblink_schema
-    FROM pg_catalog.pg_extension e
-    JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-    WHERE e.extname = 'dblink';
-
-    IF v_dblink_schema IS NULL THEN
-        RAISE EXCEPTION 'The dblink extension is required for audit';
-    END IF;
-
-    v_remote_query := format('SELECT @extschema@._partman_add_audit_step(%L, %L)', p_audit_id, p_message);
-
-    EXECUTE format(
-        'SELECT step_id FROM %I.dblink(%L, %L, true) AS t (step_id bigint)'
-        , v_dblink_schema
-        , @extschema@._partman_audit_conninfo()
-        , v_remote_query
-    ) INTO STRICT v_step_id;
+    v_step_id := @extschema@._partman_add_audit_step(p_audit_id, p_message);
 
     IF v_step_id IS NULL THEN
         RAISE EXCEPTION 'Audit operation returned a NULL step_id';

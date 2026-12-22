@@ -1,10 +1,12 @@
--- pg_partman in partman, dblink in dblink, pgTAP in public; BGW disabled.
--- Run via pg_prove/psql in autocommit mode. Audit records commit independently.
+-- pg_partman in partman, pgTAP in public; BGW and dblink disabled.
+-- Run via pg_prove/psql in autocommit mode. Audit records use caller transactions.
 -- Use a fresh test database; the test removes only the audit IDs it creates.
 \set ON_ERROR_STOP on
 SET search_path TO partman, public;
 SET TIME ZONE 'UTC';
-SELECT plan(32);
+SELECT plan(29);
+SELECT is_empty($$SELECT extname FROM pg_extension WHERE extname = 'dblink'$$,
+    'Audit logging operates without dblink installed');
 
 SELECT 'partman_add_audit_' || pg_backend_pid() || '_' || extract(epoch from clock_timestamp())::bigint AS test_id \gset
 SELECT set_config('partman.audit_test_id', :'test_id', false);
@@ -48,8 +50,7 @@ INSERT INTO partman_audit_test_ids VALUES ('null_message', :audit_id, NULL, NULL
 SELECT ok((SELECT message IS NULL FROM partman.partman_audit WHERE audit_id = :audit_id),
     'NULL message is stored as NULL');
 
--- Caller rollback: the ordinary insert must roll back with the caller's transaction,
--- while the independently committed audit record must remain visible.
+-- Caller rollback: both the ordinary insert and the audit record roll back.
 BEGIN;
 INSERT INTO partman_audit_test_data VALUES (1);
 SELECT partman.partman_add_audit(:'test_id' || ':rollback') AS audit_id \gset
@@ -57,11 +58,11 @@ ROLLBACK;
 INSERT INTO partman_audit_test_ids VALUES ('rollback', :audit_id, :'test_id' || ':rollback', NULL);
 SELECT is((SELECT count(*) FROM partman_audit_test_data), 0::bigint,
     'Rollback: caller data modification rolled back');
-SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :audit_id), 1::bigint,
-    'Rollback: audit record survives');
+SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :audit_id), 0::bigint,
+    'Rollback: audit record rolls back with the caller');
 
--- Subtransaction rollback: an exception caught by a PL/pgSQL block rolls back its
--- local work, but must not remove the audit record created before the exception.
+-- Subtransaction rollback: an exception caught by a PL/pgSQL block also rolls back
+-- audit records created inside that subtransaction.
 DO $$
 DECLARE
     v_audit_id bigint;
@@ -77,26 +78,21 @@ BEGIN
 END
 $$;
 SELECT audit_id AS audit_id FROM partman_audit_test_ids WHERE label = 'subtransaction' \gset
-SELECT ok((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :audit_id) = 1,
-    'Subtransaction: audit record survives caught exception');
-SELECT is((SELECT message FROM partman.partman_audit WHERE audit_id = :audit_id),
-    :'test_id' || ':subtransaction', 'Subtransaction: returned ID identifies preserved record');
+SELECT ok((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :audit_id) = 0,
+    'Subtransaction: audit record rolls back with caught exception');
+SELECT ok((SELECT message FROM partman.partman_audit WHERE audit_id = :audit_id) IS NULL,
+    'Subtransaction: rolled-back audit has no persistent message');
 
--- Cross-session visibility: a separate dblink session must see the committed audit
--- record while its creator's transaction is still open and after that transaction rolls back.
+-- Transaction visibility: the owning transaction sees its audit before rollback,
+-- and the audit disappears when that transaction rolls back.
 BEGIN;
 SELECT partman.partman_add_audit(:'test_id' || ':visibility') AS audit_id \gset
-SELECT message AS visible_message FROM dblink.dblink(
-    partman._partman_audit_conninfo(),
-    format('SELECT message FROM partman.partman_audit WHERE audit_id = %s', :audit_id),
-    true
-) AS t (message text) \gset
-SELECT is(:'visible_message', :'test_id' || ':visibility',
-    'Visibility: second session sees record before caller rollback');
+SELECT is((SELECT message FROM partman.partman_audit WHERE audit_id = :audit_id),
+    :'test_id' || ':visibility', 'Visibility: owning transaction sees its uncommitted record');
 ROLLBACK;
 INSERT INTO partman_audit_test_ids VALUES ('visibility', :audit_id, :'test_id' || ':visibility', NULL);
-SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :audit_id), 1::bigint,
-    'Visibility: record remains after caller rollback');
+SELECT is((SELECT count(*) FROM partman.partman_audit WHERE audit_id = :audit_id), 0::bigint,
+    'Visibility: record rolls back with the caller');
 
 -- Timestamp correctness: three calls in one transaction and PL/pgSQL invocation are
 -- separated by sleeps, so their clock_timestamp() values must increase with actual elapsed time.
@@ -198,40 +194,11 @@ INSERT INTO partman_audit_test_ids VALUES (
     'public.partman_audit_uncommitted_test');
 SELECT ok(to_regclass('public.partman_audit_uncommitted_test') IS NULL,
     'Uncommitted table: table creation rolled back');
-SELECT is((SELECT part_table FROM partman.partman_audit WHERE audit_id = :audit_id),
-    'public.partman_audit_uncommitted_test',
-    'Uncommitted table: descriptive name survives in audit record');
+SELECT ok((SELECT part_table FROM partman.partman_audit WHERE audit_id = :audit_id) IS NULL,
+    'Uncommitted table: audit record rolls back with the table creation');
 
--- Connection failure: an unreachable coordinator port must raise an error without an
--- audit record, transactional fallback, or leaked connection; later calls use the reset configuration.
-SELECT set_config('pg_partman.audit_conninfo', 'host=/tmp port=1 connect_timeout=1', false);
-DO $$
-DECLARE
-    v_failed boolean := false;
-BEGIN
-    BEGIN
-        PERFORM partman.partman_add_audit(current_setting('partman.audit_test_id') || ':connection_failure');
-    EXCEPTION WHEN OTHERS THEN
-        v_failed := true;
-    END;
-    IF v_failed THEN
-        INSERT INTO partman_audit_test_ids VALUES ('connection_failure', NULL, NULL, NULL);
-    END IF;
-END
-$$;
-RESET pg_partman.audit_conninfo;
-SELECT ok(EXISTS (SELECT 1 FROM partman_audit_test_ids WHERE label = 'connection_failure'),
-    'Connection failure: error is reported to the caller');
-SELECT is((SELECT count(*) FROM partman.partman_audit
-    WHERE message = :'test_id' || ':connection_failure'), 0::bigint,
-    'Connection failure: no audit record or fallback transactional insert');
-SELECT ok(coalesce(array_length(dblink.dblink_get_connections(), 1), 0) = 0,
-    'Connection failure: no named dblink connections leaked');
-SELECT ok(coalesce(array_length(dblink.dblink_get_connections(), 1), 0) = 0,
-    'Success and failure: one-shot connections are released');
-
--- Coordinator guard: forcing execution on every segment must fail before any segment
--- establishes an independent dblink connection or writes an audit record.
+-- Coordinator guard: forcing execution on every segment must fail without writing
+-- an audit record on a segment.
 CREATE FUNCTION pg_temp.partman_audit_segment_probe() RETURNS SETOF bigint
     LANGUAGE sql
     EXECUTE ON ALL SEGMENTS
@@ -253,10 +220,9 @@ $$;
 SELECT ok(EXISTS (SELECT 1 FROM partman_audit_test_ids WHERE label = 'segment_failure'),
     'Coordinator guard: segment execution is rejected');
 SELECT is((SELECT count(*) FROM partman.partman_audit WHERE message = :'test_id' || ':segment'),
-    0::bigint, 'Coordinator guard: segments create no autonomous connections or records');
+    0::bigint, 'Coordinator guard: segments create no audit records');
 
--- Cleanup: autonomous records survive rollback, so remove exactly the IDs tracked by
--- this test and verify that none of its audit records remain.
+-- Cleanup: remove exactly the IDs tracked by this test and verify that none remain.
 DELETE FROM partman.partman_audit
 WHERE audit_id IN (SELECT audit_id FROM partman_audit_test_ids WHERE audit_id IS NOT NULL);
 SELECT is((SELECT count(*) FROM partman.partman_audit a

@@ -1,10 +1,10 @@
--- pg_partman in partman, dblink in dblink, pgTAP in public; BGW disabled.
--- Run via pg_prove/psql in autocommit mode. Audit records commit independently.
+-- pg_partman in partman, pgTAP in public; BGW and dblink disabled.
+-- Run via pg_prove/psql in autocommit mode. Audit records use caller transactions.
 -- Use a fresh test database; the test removes only the audit and step IDs it creates.
 \set ON_ERROR_STOP on
 SET search_path TO partman, public;
 SET TIME ZONE 'UTC';
-SELECT plan(92);
+SELECT plan(87);
 
 SELECT 'partman_fail_audit_' || pg_backend_pid() || '_' || extract(epoch from clock_timestamp())::bigint AS test_id \gset
 SELECT set_config('partman.audit_test_id', :'test_id', false);
@@ -90,7 +90,7 @@ SELECT ok((SELECT step_id = :with_step_step AND audit_id = :with_step_audit
 SELECT is((SELECT message FROM partman.partman_audit WHERE audit_id = :with_step_audit),
     :'test_id' || ':with_step', 'With step: parent operation message remains unchanged');
 
--- Explicit ordinary mode retains autonomous failure logging.
+-- Explicit ordinary mode retains local failure logging.
 SELECT partman.partman_add_audit(:'test_id' || ':explicit_ordinary') AS explicit_ordinary_audit \gset
 SELECT partman.partman_add_audit_step(:explicit_ordinary_audit, 'explicit_ordinary_before') AS explicit_ordinary_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('explicit_ordinary_parent', :explicit_ordinary_audit, NULL);
@@ -172,7 +172,7 @@ SELECT is((SELECT status FROM partman.partman_audit WHERE audit_id = :ordinary_a
 SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :ordinary_step),
     'CRITICAL', 'Ordinary failure: specified step is CRITICAL');
 
--- 6. The complete history and failure diagnostic survive explicit caller rollback.
+-- 6. The complete history and failure diagnostic roll back with the caller.
 BEGIN;
 SELECT partman.partman_add_audit(:'test_id' || ':rollback') AS rollback_audit \gset
 SELECT partman.partman_add_audit_step(:rollback_audit, 'rollback_1_before') AS rollback_step_1 \gset
@@ -188,20 +188,16 @@ INSERT INTO partman_audit_test_ids VALUES ('rollback_2', :rollback_audit, :rollb
 INSERT INTO partman_audit_test_ids VALUES ('rollback_3', :rollback_audit, :rollback_step_3);
 SELECT is((SELECT count(*) FROM partman_audit_test_data WHERE id = 2), 0::bigint,
     'Rollback: ordinary caller modification rolls back');
-SELECT ok((SELECT status = 'FAILED' AND end_time IS NOT NULL
-    FROM partman.partman_audit WHERE audit_id = :rollback_audit),
-    'Rollback: failure status and end_time survive');
+SELECT ok(NOT EXISTS (SELECT 1 FROM partman.partman_audit WHERE audit_id = :rollback_audit),
+    'Rollback: failure status and end_time roll back');
 SELECT is((SELECT count(*) FROM partman.partman_audit_step WHERE audit_id = :rollback_audit),
-    3::bigint, 'Rollback: complete step history survives');
-SELECT ok((SELECT status = 'OK' AND message = 'rollback_1_done'
-    FROM partman.partman_audit_step WHERE step_id = :rollback_step_1),
-    'Rollback: earlier completed step survives unchanged');
-SELECT ok((SELECT status = 'CRITICAL' AND message = 'rollback diagnostic'
-    FROM partman.partman_audit_step WHERE step_id = :rollback_step_2),
-    'Rollback: failure diagnostic survives');
-SELECT ok((SELECT status = 'PENDING' AND message = 'rollback_3_before'
-    FROM partman.partman_audit_step WHERE step_id = :rollback_step_3),
-    'Rollback: unrelated pending step remains pending');
+    0::bigint, 'Rollback: complete step history rolls back');
+SELECT ok(NOT EXISTS (SELECT 1 FROM partman.partman_audit_step WHERE step_id = :rollback_step_1),
+    'Rollback: earlier completed step rolls back');
+SELECT ok(NOT EXISTS (SELECT 1 FROM partman.partman_audit_step WHERE step_id = :rollback_step_2),
+    'Rollback: failure diagnostic rolls back');
+SELECT ok(NOT EXISTS (SELECT 1 FROM partman.partman_audit_step WHERE step_id = :rollback_step_3),
+    'Rollback: unrelated pending step rolls back');
 
 -- 7. Exception-mode logging warns without audit updates; bare RAISE preserves the original error.
 SELECT partman.partman_add_audit(:'test_id' || ':exception') AS exception_audit \gset
@@ -471,42 +467,24 @@ SELECT ok((SELECT count(*) = 2 FROM partman.partman_audit_step s
         AND s.status = b.status AND s.step_time = b.step_time),
     'Unrelated steps: statuses, messages, timestamps and parents are unchanged');
 
--- 13. A second session sees both updates before and after caller rollback.
+-- 13. The owning transaction sees both updates before rollback and originals afterward.
 SELECT partman.partman_add_audit(:'test_id' || ':visibility') AS visibility_audit \gset
 SELECT partman.partman_add_audit_step(:visibility_audit, 'visibility_before') AS visibility_step \gset
 INSERT INTO partman_audit_test_ids VALUES ('visibility_parent', :visibility_audit, NULL);
 INSERT INTO partman_audit_test_ids VALUES ('visibility_step', :visibility_audit, :visibility_step);
 BEGIN;
 SELECT partman.partman_fail_audit(:visibility_audit, :visibility_step, 'visibility diagnostic');
-SELECT audit_status AS visible_audit_before, step_status AS visible_step_before,
-    step_message AS visible_message_before
-FROM dblink.dblink(
-    partman._partman_audit_conninfo(),
-    format('SELECT a.status, s.status, s.message FROM partman.partman_audit a
-        JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
-        WHERE a.audit_id = %s AND s.step_id = %s', :visibility_audit, :visibility_step),
-    true
-) AS t (audit_status text, step_status text, step_message text) \gset
-SELECT is(CAST(:'visible_audit_before' AS text), 'FAILED',
-    'Visibility: second session sees FAILED audit before caller rollback');
-SELECT is(CAST(:'visible_step_before' AS text), 'CRITICAL',
-    'Visibility: second session sees CRITICAL step before caller rollback');
+SELECT is((SELECT status FROM partman.partman_audit WHERE audit_id = :visibility_audit), 'FAILED',
+    'Visibility: owning transaction sees FAILED audit before rollback');
+SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'CRITICAL',
+    'Visibility: owning transaction sees CRITICAL step before rollback');
 ROLLBACK;
-SELECT audit_status AS visible_audit_after, step_status AS visible_step_after,
-    step_message AS visible_message_after
-FROM dblink.dblink(
-    partman._partman_audit_conninfo(),
-    format('SELECT a.status, s.status, s.message FROM partman.partman_audit a
-        JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
-        WHERE a.audit_id = %s AND s.step_id = %s', :visibility_audit, :visibility_step),
-    true
-) AS t (audit_status text, step_status text, step_message text) \gset
-SELECT is(CAST(:'visible_audit_after' AS text), 'FAILED',
-    'Visibility: FAILED audit remains visible after caller rollback');
-SELECT is(CAST(:'visible_step_after' AS text), 'CRITICAL',
-    'Visibility: CRITICAL step remains visible after caller rollback');
-SELECT is(CAST(:'visible_message_after' AS text), CAST(:'visible_message_before' AS text),
-    'Visibility: committed diagnostic remains unchanged after rollback');
+SELECT is((SELECT status FROM partman.partman_audit WHERE audit_id = :visibility_audit), 'RUNNING',
+    'Visibility: RUNNING audit is restored after caller rollback');
+SELECT is((SELECT status FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'PENDING',
+    'Visibility: PENDING step is restored after caller rollback');
+SELECT is((SELECT message FROM partman.partman_audit_step WHERE step_id = :visibility_step), 'visibility_before',
+    'Visibility: original diagnostic is restored after rollback');
 
 -- 14. Both timestamps use actual failure time within one PL/pgSQL invocation.
 CREATE TEMP TABLE partman_audit_test_clock (
@@ -615,40 +593,7 @@ SELECT ok((SELECT error_message LIKE '%audit_id -1 does not exist%'
 SELECT ok(EXISTS (SELECT 1 FROM partman_audit_test_errors WHERE label = 'exception_validation_returned'),
     'Invalid arguments: exception mode warns and returns for invalid audit IDs');
 
--- Connection failures follow the selected error policy and never fall back to caller logging.
-SELECT partman.partman_add_audit(:'test_id' || ':connection') AS connection_audit \gset
-INSERT INTO partman_audit_test_ids VALUES ('connection', :connection_audit, NULL);
-INSERT INTO partman_audit_test_parents_before
-SELECT 'connection', a.* FROM partman.partman_audit a WHERE a.audit_id = :connection_audit;
-SELECT set_config('pg_partman.audit_conninfo', 'host=/tmp port=1 connect_timeout=1', false);
-DO $$
-DECLARE
-    v_audit_id bigint := (SELECT audit_id FROM partman_audit_test_ids WHERE label = 'connection');
-BEGIN
-    BEGIN
-        PERFORM partman.partman_fail_audit(v_audit_id);
-    EXCEPTION WHEN OTHERS THEN
-        INSERT INTO partman_audit_test_errors VALUES ('connection_false', SQLSTATE, SQLERRM);
-    END;
-    PERFORM partman.partman_fail_audit(v_audit_id, p_from_exception => true);
-    INSERT INTO partman_audit_test_errors VALUES ('connection_true_returned', NULL, NULL);
-END
-$$;
-RESET pg_partman.audit_conninfo;
-SELECT ok(EXISTS (SELECT 1 FROM partman_audit_test_errors WHERE label = 'connection_false'),
-    'Connection failure: ordinary mode reports the connection error');
-SELECT ok(EXISTS (SELECT 1 FROM partman_audit_test_errors WHERE label = 'connection_true_returned'),
-    'Connection failure: exception mode warns and returns');
-SELECT ok((SELECT a.audit_time = b.audit_time AND a.part_table IS NOT DISTINCT FROM b.part_table
-        AND a.message IS NOT DISTINCT FROM b.message AND a.status = b.status
-        AND a.end_time IS NOT DISTINCT FROM b.end_time
-    FROM partman.partman_audit a JOIN partman_audit_test_parents_before b
-        ON b.audit_id = a.audit_id AND b.label = 'connection'),
-    'Connection failure: no transactional logging fallback occurs');
-SELECT ok(coalesce(array_length(dblink.dblink_get_connections(), 1), 0) = 0,
-    'Connection failure: no named dblink connections leak');
-
--- Segment execution is rejected before any autonomous update.
+-- Segment execution is rejected before any local update.
 SELECT partman.partman_add_audit(:'test_id' || ':segment') AS segment_audit \gset
 INSERT INTO partman_audit_test_ids VALUES ('segment', :segment_audit, NULL);
 INSERT INTO partman_audit_test_parents_before
@@ -675,7 +620,7 @@ SELECT ok((SELECT a.status = b.status AND a.end_time IS NOT DISTINCT FROM b.end_
         ON b.audit_id = a.audit_id AND b.label = 'segment'),
     'Coordinator guard: segments do not fail the audit');
 
--- 17. Arbitrary diagnostic text remains data through remote quoting and storage.
+-- 17. Arbitrary diagnostic text remains data through local storage.
 CREATE TEMP TABLE partman_audit_test_messages (
     sequence integer
     , expected_message text
@@ -726,7 +671,7 @@ SELECT is((SELECT message FROM partman.partman_audit WHERE audit_id = :null_pare
     'parent '' diagnostic' || E'\nsecond line',
     'Messages: parent-only diagnostic handles a NULL original message');
 
--- Cleanup: autonomous records survive rollback, so remove steps before their parents.
+-- Cleanup: remove steps before their parents.
 DELETE FROM partman.partman_audit_step
 WHERE audit_id IN (SELECT audit_id FROM partman_audit_test_ids WHERE audit_id IS NOT NULL);
 DELETE FROM partman.partman_audit
@@ -737,7 +682,4 @@ SELECT is((SELECT count(*) FROM partman.partman_audit_step s
 SELECT is((SELECT count(*) FROM partman.partman_audit a
     JOIN partman_audit_test_ids i ON i.audit_id = a.audit_id), 0::bigint,
     'Cleanup: all test-created audit IDs were removed');
-SELECT ok(coalesce(array_length(dblink.dblink_get_connections(), 1), 0) = 0,
-    'Success and failure: no named connections remain');
-
 SELECT * FROM finish();

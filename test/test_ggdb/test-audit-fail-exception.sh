@@ -146,10 +146,9 @@ run_warning 'Exception before audit initialization warns with NULL identifiers' 
 run_warning 'Invalid identifiers are not validated in exception mode' \
     'Invalid identifiers' \
     "SELECT partman.partman_fail_audit(-1, -2, 'Invalid identifiers', true);"
-run_warning 'Exception mode does not attempt the unavailable audit connection' \
-    'Connection-independent failure' \
-    "SET pg_partman.audit_conninfo = 'host=/tmp port=1 connect_timeout=1';
-     SELECT partman.partman_fail_audit($audit_id, $step_id, 'Connection-independent failure', true);"
+run_warning 'Exception mode performs no local audit update' \
+    'Exception-only failure' \
+    "SELECT partman.partman_fail_audit($audit_id, $step_id, 'Exception-only failure', true);"
 
 messages=(
     'percent signs|100% %s %'
@@ -233,7 +232,7 @@ query "CREATE SCHEMA $schema;
 }
 
 run_warning_contains 'Failure after audit and step initialization emits the original diagnostic' \
-    'ERROR: updated partition constraint for default partition would be violated by some row' \
+    'ERROR: updated partition constraint for default partition' \
     "DO \$\$
      BEGIN
          BEGIN
@@ -243,14 +242,9 @@ run_warning_contains 'Failure after audit and step initialization emits the orig
          END;
      END
      \$\$;"
-integration_unchanged=$(query "SELECT count(*) = 1
-    FROM partman.partman_audit a
-    JOIN partman.partman_audit_step s ON s.audit_id = a.audit_id
-    WHERE a.part_table = '$parent_table' AND a.status = 'RUNNING' AND a.end_time IS NULL
-        AND (SELECT count(*) FROM partman.partman_audit WHERE part_table = '$parent_table') = 1
-        AND (SELECT count(*) FROM partman.partman_audit_step WHERE audit_id = a.audit_id) = 1
-        AND s.status = 'PENDING' AND s.message LIKE 'Creating new partition%'")
-ok_result "$integration_unchanged" 'Failure after initialization leaves the existing audit and step unchanged'
+integration_unchanged=$(query "SELECT NOT EXISTS (
+    SELECT 1 FROM partman.partman_audit WHERE part_table = '$parent_table')")
+ok_result "$integration_unchanged" 'Failure after initialization rolls back the partial audit and step'
 
 run_warning_contains 'Failure before step initialization emits the original diagnostic' \
     'ERROR: FOREACH expression must not be null' \
@@ -263,11 +257,9 @@ run_warning_contains 'Failure before step initialization emits the original diag
          END;
      END
      \$\$;"
-before_step_unchanged=$(query "SELECT count(*) = 1
-    FROM partman.partman_audit a
-    WHERE a.part_table = '$parent_table' AND a.status = 'RUNNING' AND a.end_time IS NULL
-        AND NOT EXISTS (SELECT 1 FROM partman.partman_audit_step s WHERE s.audit_id = a.audit_id)")
-ok_result "$before_step_unchanged" 'Failure before step initialization creates no synthetic step'
+before_step_unchanged=$(query "SELECT NOT EXISTS (
+    SELECT 1 FROM partman.partman_audit WHERE part_table = '$parent_table')")
+ok_result "$before_step_unchanged" 'Failure before step initialization rolls back the partial audit'
 
 run_warning_contains 'Failure before audit initialization accepts NULL audit and step identifiers' \
     'ERROR: ERROR: Given parent table is not set up for id/serial partitioning' \
@@ -288,7 +280,7 @@ query "UPDATE partman.part_config SET jobmon = false WHERE parent_table = '$pare
 run_exception_without_warning 'Disabled audit logging adds no warning and preserves exception propagation' \
     'FOREACH expression must not be null' \
     "SELECT partman.create_partition_id('$parent_table', NULL::bigint[]);"
-disabled_unchanged=$(query "SELECT count(*) = 2
+disabled_unchanged=$(query "SELECT count(*) = 0
     FROM partman.partman_audit WHERE part_table = '$parent_table'")
 ok_result "$disabled_unchanged" 'Disabled audit logging performs no audit operations'
 
@@ -302,12 +294,9 @@ run_nested_warnings 'Nested exception handlers each emit one audit failure warni
          END;
      END
      \$\$;"
-nested_unchanged=$(query "SELECT count(*) = 1
-    FROM partman.partman_audit a
-    WHERE a.part_table = '$nested_table' AND a.status = 'RUNNING' AND a.end_time IS NULL
-        AND NOT EXISTS (SELECT 1 FROM partman.partman_audit_step s
-            WHERE s.audit_id = a.audit_id AND (s.status = 'CRITICAL' OR s.message LIKE 'EXCEPTION before%'))")
-ok_result "$nested_unchanged" 'Nested handlers preserve existing audit records and create no synthetic steps'
+nested_unchanged=$(query "SELECT NOT EXISTS (
+    SELECT 1 FROM partman.partman_audit WHERE part_table = '$nested_table')")
+ok_result "$nested_unchanged" 'Nested handlers roll back partial audits and create no synthetic steps'
 
 cleanup
 remaining=$(query "SELECT
