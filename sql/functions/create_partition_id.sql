@@ -20,9 +20,6 @@ v_id                            bigint;
 v_inherit_privileges            boolean;
 v_job_id                        bigint;
 v_jobmon                        boolean;
-v_jobmon_schema                 text;
-v_new_search_path               text;
-v_old_search_path               text;
 v_parent_oid                    oid;
 v_parent_schema                 text;
 v_parent_tablename              text;
@@ -83,22 +80,11 @@ IF v_control_type <> 'id' THEN
     RAISE EXCEPTION 'ERROR: Given parent table is not set up for id/serial partitioning';
 END IF;
 
-IF v_jobmon THEN
-    SELECT nspname INTO v_jobmon_schema FROM pg_catalog.pg_namespace n, pg_catalog.pg_extension e WHERE e.extname = 'pg_jobmon'::name AND e.extnamespace = n.oid;
-    IF v_jobmon_schema IS NOT NULL THEN
-        SELECT current_setting('search_path') INTO v_old_search_path;
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_new_search_path := format('%s,%s',v_jobmon_schema, v_old_search_path);
-            EXECUTE format('SET LOCAL search_path TO %s', v_new_search_path);
-        END IF;
-    END IF;
-END IF;
-
 -- Determine if this table is a child of a subpartition parent. If so, get limits of what child tables can be created based on parent suffix
 SELECT sub_min::bigint, sub_max::bigint INTO v_sub_id_min, v_sub_id_max FROM @extschema@.check_subpartition_limits(p_parent_table, 'id');
 
-IF v_jobmon_schema IS NOT NULL THEN
-    v_job_id := add_job(format('PARTMAN CREATE TABLE: %s', p_parent_table));
+IF v_jobmon THEN
+    v_job_id := @extschema@.partman_add_audit(format('PARTMAN CREATE TABLE: %s', p_parent_table), p_parent_table);
 END IF;
 
 FOREACH v_id IN ARRAY p_partition_ids LOOP
@@ -120,8 +106,8 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
         CONTINUE;
     END IF;
 
-    IF v_jobmon_schema IS NOT NULL THEN
-        v_step_id := add_step(v_job_id, 'Creating new partition '||v_partition_name||' with interval from '||v_id||' to '||(v_id + v_partition_interval)-1);
+    IF v_jobmon THEN
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Creating new partition '||v_partition_name||' with interval from '||v_id||' to '||(v_id + v_partition_interval)-1);
     END IF;
 
     -- Same INCLUDING list is used in create_partition()
@@ -177,8 +163,8 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
         PERFORM @extschema@.apply_privileges(v_parent_schema, v_parent_tablename, v_parent_schema, v_partition_name, v_job_id);
     END IF;
 
-    IF v_jobmon_schema IS NOT NULL THEN
-        PERFORM update_step(v_step_id, 'OK', 'Done');
+    IF v_jobmon THEN
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
     END IF;
 
     -- Will only loop once and only if sub_partitioning is actually configured
@@ -218,8 +204,8 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
         FROM @extschema@.part_config_sub
         WHERE sub_parent = p_parent_table
     LOOP
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_step_id := add_step(v_job_id, 'Subpartitioning '||v_partition_name);
+        IF v_jobmon THEN
+            v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Subpartitioning '||v_partition_name);
         END IF;
         v_sql := format('SELECT @extschema@.create_partition(
                  p_parent_table := %L
@@ -271,8 +257,8 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
             , maintenance_role = v_row.sub_maintenance_role
         WHERE parent_table = v_parent_schema||'.'||v_partition_name;
 
-        IF v_jobmon_schema IS NOT NULL THEN
-            PERFORM update_step(v_step_id, 'OK', 'Done');
+        IF v_jobmon THEN
+            PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
         END IF;
 
     END LOOP; -- end sub partitioning LOOP
@@ -286,13 +272,13 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
 
 END LOOP;
 
-IF v_jobmon_schema IS NOT NULL THEN
+IF v_jobmon THEN
     IF v_partition_created = false THEN
-        v_step_id := add_step(v_job_id, format('No partitions created for partition set: %s', p_parent_table));
-        PERFORM update_step(v_step_id, 'OK', 'Done');
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('No partitions created for partition set: %s', p_parent_table));
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
     END IF;
 
-    PERFORM close_job(v_job_id);
+    PERFORM @extschema@.partman_close_audit(v_job_id);
 END IF;
 
 RETURN v_partition_created;
@@ -303,15 +289,14 @@ EXCEPTION
                                 ex_context = PG_EXCEPTION_CONTEXT,
                                 ex_detail = PG_EXCEPTION_DETAIL,
                                 ex_hint = PG_EXCEPTION_HINT;
-        IF v_jobmon_schema IS NOT NULL THEN
+        IF v_jobmon THEN
             IF v_job_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_job(%L)', v_jobmon_schema, format('PARTMAN CREATE TABLE: %s', p_parent_table)) INTO v_job_id;
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before job logging started'')', v_jobmon_schema, v_job_id, p_parent_table) INTO v_step_id;
+                v_job_id := @extschema@.partman_add_audit(format('PARTMAN CREATE TABLE: %s', p_parent_table), p_parent_table);
+                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before job logging started');
             ELSIF v_step_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before first step logged'')', v_jobmon_schema, v_job_id) INTO v_step_id;
+                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before first step logged');
             END IF;
-            EXECUTE format('SELECT %I.update_step(%s, ''CRITICAL'', %L)', v_jobmon_schema, v_step_id, 'ERROR: '||coalesce(SQLERRM,'unknown'));
-            EXECUTE format('SELECT %I.fail_job(%s)', v_jobmon_schema, v_job_id);
+            PERFORM @extschema@.partman_fail_audit(v_job_id, v_step_id, p_message => 'ERROR: '||coalesce(ex_message, 'unknown'), p_from_exception => true);
         END IF;
         RAISE EXCEPTION '%
 CONTEXT: %

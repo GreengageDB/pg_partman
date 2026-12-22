@@ -29,7 +29,6 @@ v_exact_control_type            text;
 v_installed_version             text;
 v_is_default                    text;
 v_job_id                        bigint;
-v_jobmon_schema                 text;
 v_last_partition                text;
 v_last_partition_created        boolean;
 v_last_partition_id             bigint;
@@ -38,10 +37,8 @@ v_library_version               text;
 v_max_id                        bigint;
 v_max_id_default                bigint;
 v_max_time_default              timestamptz;
-v_new_search_path               text;
 v_next_partition_id             bigint;
 v_next_partition_timestamp      timestamptz;
-v_old_search_path               text;
 v_parent_exists                 text;
 v_parent_oid                    oid;
 v_parent_schema                 text;
@@ -85,17 +82,6 @@ IF pg_is_in_recovery() THEN
     RETURN;
 END IF;
 
-IF p_jobmon THEN
-    SELECT nspname INTO v_jobmon_schema FROM pg_catalog.pg_namespace n, pg_catalog.pg_extension e WHERE e.extname = 'pg_jobmon'::name AND e.extnamespace = n.oid;
-    IF v_jobmon_schema IS NOT NULL THEN
-        SELECT current_setting('search_path') INTO v_old_search_path;
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_new_search_path := format('%s,%s',v_jobmon_schema, v_old_search_path);
-            EXECUTE format('SET LOCAL search_path TO %s', v_new_search_path);
-        END IF;
-    END IF;
-END IF;
-
 IF current_setting('server_version_num')::int >= 180000 THEN
     SELECT extversion INTO v_installed_version FROM pg_catalog.pg_extension WHERE extname = 'pg_partman';
     SELECT version INTO v_library_version FROM pg_catalog.pg_get_loaded_modules() WHERE module_name = 'pg_partman';
@@ -111,9 +97,9 @@ IF v_installed_version IS NOT NULL THEN
     RAISE WARNING 'pg_partman version % is installed in the database but version % is the default available. Please ensure the expected version of pg_partman is installed to the system, update the extension in all relevant databases and restart the PostgreSQL instance if a new shared library module is available. See release notes for further details.', v_installed_version, v_default_version;
 END IF;
 
-IF v_jobmon_schema IS NOT NULL THEN
-    v_job_id := add_job('PARTMAN RUN MAINTENANCE');
-    v_step_id := add_step(v_job_id, 'Running maintenance loop');
+IF p_jobmon THEN
+    v_job_id := @extschema@.partman_add_audit('PARTMAN RUN MAINTENANCE');
+    v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Running maintenance loop');
 END IF;
 
 v_tables_list_sql := 'SELECT parent_table
@@ -350,9 +336,9 @@ LOOP
                 v_next_partition_timestamp := v_next_partition_timestamp + v_row.partition_interval::interval;
             EXCEPTION WHEN datetime_field_overflow THEN
                 v_premade_count := v_row.premake; -- do this so it can exit the premake check loop and continue in the outer for loop
-                IF v_jobmon_schema IS NOT NULL THEN
-                    v_step_overflow_id := add_step(v_job_id, 'Attempted partition time interval is outside PostgreSQL''s supported time range.');
-                    PERFORM update_step(v_step_overflow_id, 'CRITICAL', format('Child partition creation skipped for parent table: %s', v_partition_time));
+                IF p_jobmon THEN
+                    v_step_overflow_id := @extschema@.partman_add_audit_step(v_job_id, 'Attempted partition time interval is outside PostgreSQL''s supported time range.');
+                    PERFORM @extschema@.partman_update_audit_step(v_step_overflow_id, 'CRITICAL', format('Child partition creation skipped for parent table: %s', v_partition_time));
                 END IF;
                 RAISE WARNING 'Attempted partition time interval is outside PostgreSQL''s supported time range. Child partition creation skipped for parent table %', v_row.parent_table;
                 CONTINUE;
@@ -466,14 +452,14 @@ LOOP
     END IF; -- end main IF check for time or id
 
     IF v_analyze AND p_analyze THEN
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_step_id := add_step(v_job_id, format('Analyzing partition set: %s', v_row.parent_table));
+        IF p_jobmon THEN
+            v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Analyzing partition set: %s', v_row.parent_table));
         END IF;
 
         EXECUTE format('ANALYZE %I.%I',v_parent_schema, v_parent_tablename);
 
-        IF v_jobmon_schema IS NOT NULL THEN
-            PERFORM update_step(v_step_id, 'OK', 'Done');
+        IF p_jobmon THEN
+            PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
         END IF;
     END IF;
 
@@ -495,13 +481,13 @@ HINT: %', v_row.parent_table, ex_message, ex_context, ex_detail, ex_hint;
     END;
 END LOOP; -- end of main loop through part_config
 
-IF v_jobmon_schema IS NOT NULL THEN
-    v_step_id := add_step(v_job_id, format('Finished maintenance'));
-    PERFORM update_step(v_step_id, 'OK', format('Partition maintenance finished. %s partitions made. %s partitions dropped.', v_create_count, v_drop_count));
+IF p_jobmon THEN
+    v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Finished maintenance'));
+    PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('Partition maintenance finished. %s partitions made. %s partitions dropped.', v_create_count, v_drop_count));
     IF v_step_overflow_id IS NOT NULL THEN
-        PERFORM fail_job(v_job_id);
+        PERFORM @extschema@.partman_fail_audit(v_job_id);
     ELSE
-        PERFORM close_job(v_job_id);
+        PERFORM @extschema@.partman_close_audit(v_job_id);
     END IF;
 END IF;
 
@@ -511,15 +497,14 @@ EXCEPTION
                                 ex_context = PG_EXCEPTION_CONTEXT,
                                 ex_detail = PG_EXCEPTION_DETAIL,
                                 ex_hint = PG_EXCEPTION_HINT;
-        IF v_jobmon_schema IS NOT NULL THEN
+        IF p_jobmon THEN
             IF v_job_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_job(''PARTMAN RUN MAINTENANCE'')', v_jobmon_schema) INTO v_job_id;
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before job logging started'')', v_jobmon_schema, v_job_id, p_parent_table) INTO v_step_id;
+                v_job_id := @extschema@.partman_add_audit('PARTMAN RUN MAINTENANCE');
+                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before job logging started');
             ELSIF v_step_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before first step logged'')', v_jobmon_schema, v_job_id) INTO v_step_id;
+                v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'EXCEPTION before first step logged');
             END IF;
-            EXECUTE format('SELECT %I.update_step(%s, ''CRITICAL'', %L)', v_jobmon_schema, v_step_id, 'ERROR: '||coalesce(SQLERRM,'unknown'));
-            EXECUTE format('SELECT %I.fail_job(%s)', v_jobmon_schema, v_job_id);
+            PERFORM @extschema@.partman_fail_audit(v_job_id, v_step_id, p_message => 'ERROR: '||coalesce(ex_message, 'unknown'), p_from_exception => true);
         END IF;
         RAISE EXCEPTION '%
 CONTEXT: %

@@ -41,7 +41,7 @@ in `test/README_test.md`; the essentials:
 - Tests assume `pg_partman` is installed to schema `partman` and pgTAP to `public`; each test file has a
   config block at the top if a different setup is needed.
 - Run the whole top-level suite with `pg_prove` (rolled back in a transaction, so side-effect free except
-  jobmon logging if pg_jobmon is installed):
+  autonomous audit logging, which must be explicitly cleaned up):
   ```sh
   pg_prove -ovf /path/to/pg_partman/test/*.sql
   ```

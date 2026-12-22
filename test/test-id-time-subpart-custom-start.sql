@@ -1,5 +1,5 @@
 -- ########## ID PARENT / TIME SUBPARENT TESTS ##########
--- Additional tests: no pg_jobmon
+-- Additional tests: built-in audit disabled
     -- Test using a pre-created template table and passing to create_parent. Should allow indexes to be made for initial children.
     -- additional constraint column (top lvl int)
 

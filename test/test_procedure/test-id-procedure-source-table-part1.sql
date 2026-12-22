@@ -1,6 +1,6 @@
 -- ########## ID TESTS NATIVE - SOURCE & TARGET TABLE  ##########
 -- Additional tests:
-    -- turn off pg_jobmon logging
+    -- turn off built-in audit logging
     -- use source table to natively partition existing table
     -- use target table to undo native partitioning
     -- Ensure indexes aren't duped if on parent and template

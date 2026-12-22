@@ -1,7 +1,7 @@
 -- ########## ID 10 TESTS ##########
 -- Additional tests:
     -- Install pg_partman to the public schema. Checks for hard coded schemas instead of using the @extschema@ macro.
-    -- turn off pg_jobmon logging
+    -- turn off built-in audit logging
     -- UNLOGGED - Parent table not allowed to be unlogged in PG18+, but the child tables can be
     -- PUBLIC role
     -- start with higher number

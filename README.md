@@ -30,13 +30,10 @@ The following list of files is found in the [doc](doc) folder of the pg_partman 
 
 INSTALLATION
 ------------
-Requirement:
+Requirements:
 
  * Greengage 7
-
-Recommended:
-
- * [pg_jobmon](https://github.com/omniti-labs/pg_jobmon) (>=v1.4.0). PG Job Monitor will automatically be used if it is installed and setup properly.
+ * [dblink](https://www.postgresql.org/docs/current/dblink.html) for built-in audit logging. Audit records are stored in `partman_audit` and `partman_audit_step`. The existing `jobmon` configuration parameters control this built-in logging for backward compatibility. See [Logging/Monitoring and Audit](doc/pg_partman.md#logging-monitoring) for connection and authentication configuration.
 
 ### Database (PostgreSQL) As A Service (DBAAS)
 I've received many requests for being able to install this extension on Amazon RDS. As of PostgreSQL 12.5, RDS has made the pg_partman extension available. Many thanks to the RDS team for including this extension in their environment!
