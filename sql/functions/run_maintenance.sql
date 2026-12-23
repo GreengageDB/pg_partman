@@ -98,7 +98,7 @@ IF v_installed_version IS NOT NULL THEN
 END IF;
 
 IF p_jobmon THEN
-    v_job_id := @extschema@.partman_add_audit('PARTMAN RUN MAINTENANCE');
+    v_job_id := @extschema@.partman_add_audit('PARTMAN RUN MAINTENANCE', p_parent_table);
     v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Running maintenance loop');
 END IF;
 
@@ -338,7 +338,7 @@ LOOP
                 v_premade_count := v_row.premake; -- do this so it can exit the premake check loop and continue in the outer for loop
                 IF p_jobmon THEN
                     v_step_overflow_id := @extschema@.partman_add_audit_step(v_job_id, 'Attempted partition time interval is outside PostgreSQL''s supported time range.');
-                    PERFORM @extschema@.partman_update_audit_step(v_step_overflow_id, 'CRITICAL', format('Child partition creation skipped for parent table: %s', v_partition_time));
+                    PERFORM @extschema@.partman_update_audit_step(v_step_overflow_id, 'CRITICAL', format('Child partition creation skipped for parent table: %s', v_row.parent_table));
                 END IF;
                 RAISE WARNING 'Attempted partition time interval is outside PostgreSQL''s supported time range. Child partition creation skipped for parent table %', v_row.parent_table;
                 CONTINUE;

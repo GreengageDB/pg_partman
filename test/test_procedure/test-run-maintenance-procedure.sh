@@ -187,9 +187,13 @@ ok_result "$(query "SELECT to_regclass('$schema.success_a_p400') IS NOT NULL
     AND to_regclass('$schema.success_b_p400') IS NOT NULL
     AND to_regclass('$schema.success_c_p400') IS NOT NULL;")" \
     'Successful maintenance commits all newly created partitions'
-ok_result "$(query "SELECT count(*) = 3 AND bool_and(status = 'OK' AND end_time IS NOT NULL)
+ok_result "$(query "SELECT count(*) = 3
+        AND count(*) FILTER (WHERE part_table = '$schema.success_a') = 1
+        AND count(*) FILTER (WHERE part_table = '$schema.success_b') = 1
+        AND count(*) FILTER (WHERE part_table = '$schema.success_c') = 1
+        AND bool_and(status = 'OK' AND end_time IS NOT NULL)
     FROM partman.partman_audit WHERE message = 'PARTMAN RUN MAINTENANCE';")" \
-    'Successful maintenance preserves one completed global audit per set'
+    'Successful maintenance records one completed audit per set with the correct parent table'
 track_audits
 disable_scenario success
 
@@ -325,14 +329,15 @@ query "CREATE FUNCTION $schema.fail_failure_audit() RETURNS trigger
     LANGUAGE plpgsql
     AS \$\$
     BEGIN
-        IF NEW.part_table = '$schema.secondary_b' AND NEW.message = 'PARTMAN RUN MAINTENANCE' THEN
+        IF NEW.part_table = '$schema.secondary_b' AND NEW.message = 'PARTMAN RUN MAINTENANCE'
+            AND NEW.status = 'FAILED' THEN
             RAISE EXCEPTION 'secondary audit failure';
         END IF;
         RETURN NEW;
     END
     \$\$;
     CREATE TRIGGER partman_secondary_audit_failure
-        BEFORE INSERT ON partman.partman_audit
+        BEFORE UPDATE OF status ON partman.partman_audit
         FOR EACH ROW EXECUTE FUNCTION $schema.fail_failure_audit();" >/dev/null || {
     printf 'Bail out! Could not create secondary audit failure trigger\n'
     exit 1
