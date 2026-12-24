@@ -28,24 +28,18 @@ Tests in the pg_partman are using the pgtap extension https://github.com/theory/
 
 ### Audit tests
 
-The audit regression tests require no `dblink` extension or connection configuration. Audit calls use the caller's transaction. The tests remove only the audit and step IDs they create and should run in autocommit mode, preferably in a fresh test database:
+The audit regression tests require no `dblink` extension or connection configuration. Audit calls use the caller's transaction. The tests use unique schemas or tracked IDs for cleanup and should run in autocommit mode, preferably in a fresh test database:
 
 ```bash
-pg_prove -d postgres -ovf test/test_ggdb/test-audit-add.sql
-pg_prove -d postgres -ovf test/test_ggdb/test-audit-add-step.sql
-pg_prove -d postgres -ovf test/test_ggdb/test-audit-update-step.sql
-pg_prove -d postgres -ovf test/test_ggdb/test-audit-close.sql
-pg_prove -d postgres -ovf test/test_ggdb/test-audit-fail.sql
-test/test_ggdb/test-audit-fail-exception.sh
+pg_prove -d postgres -ovf test/test_ggdb/test-audit.sql
 pg_prove -d postgres -ovf test/test_ggdb/test-audit-integration.sql
-test/test_ggdb/test-audit-add-step-concurrency.sh
-test/test_ggdb/test-audit-update-step-concurrency.sh
-test/test_ggdb/test-audit-close-concurrency.sh
-test/test_ggdb/test-audit-fail-concurrency.sh
+test/test_ggdb/test-audit-concurrency.sh
 test/test_procedure/test-run-maintenance-procedure.sh
 ```
 
-The concurrency tests require `psql` on `PATH` (or set `PSQL` to its path) and use independent client processes. Set `AUDIT_TEST_TIMEOUT` to change the per-call timeout in seconds.
+`test-audit.sql` covers the five audit APIs, one complete transaction/subtransaction rollback lifecycle, validation, atomicity, and coordinator guards. `test-audit-integration.sql` covers real partition operations, nested audit ownership, failure propagation, maintenance, and retention. The procedure test separately covers per-set commit boundaries, persisted failure diagnostics, secondary audit failure, and advisory locking.
+
+The concurrency test requires `psql` on `PATH` (or set `PSQL` to its path) and uses independent client processes to check Greengage locking and parent/step consistency. Set `AUDIT_TEST_TIMEOUT` to change the per-call timeout in seconds.
 
 `run_maintenance_proc()` holds its established session-level advisory lock across per-set commits. It snapshots the parent list before looping to avoid cursor lifetime differences across `COMMIT`. PL/pgSQL subtransactions roll back coordinator and segment work for a failed set, and error diagnostics returned to the coordinator are persisted only after that subtransaction ends. Function-level `search_path` settings remain scoped to their calls. See `doc/pg_partman.md` for durability limitations.
 

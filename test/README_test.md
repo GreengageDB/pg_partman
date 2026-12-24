@@ -14,7 +14,7 @@ Tests assume that the required extensions have been installed in the following s
     pg_partman: partman
     pgTAP: public
 
-If you've installed any of the above extensions in a different schema and would like to run the test suite, simply change the configuration option found at the top of each testing file to match your setup. Tests with logging enabled write to the built-in audit tables in their current transaction. Tests that commit outside the main rolled-back test transaction explicitly clean up their audit records without deleting unrelated audit history. The audit integration test uses a unique schema and tracks the audit IDs it creates.
+If you've installed any of the above extensions in a different schema and would like to run the test suite, simply change the configuration option found at the top of each testing file to match your setup. Tests with logging enabled write to the built-in audit tables in their current transaction. Tests that commit outside the main rolled-back test transaction explicitly clean up their audit records without deleting unrelated audit history. The consolidated audit API and integration tests in `test/test_ggdb/` use autocommit mode, tracked audit IDs, and unique schemas.
 
 ```sql
     SELECT set_config('search_path','partman, public',false);
