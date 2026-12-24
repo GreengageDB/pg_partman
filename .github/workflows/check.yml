@@ -1,0 +1,58 @@
+name: Check
+
+on:
+  pull_request:
+    paths-ignore:
+      - "*.md"
+      - "doc/**"
+  workflow_dispatch:
+
+# Concurrency control to cancel previous runs on new push to same PR/branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true  # Automatically cancel any previous runs for the same group
+
+permissions:
+  contents: read
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ggdb7_ubuntu]
+    container:
+      image: ghcr.io/greengagedb/greengage/${{ matrix.image }}:latest
+      options:
+        --sysctl "kernel.sem=500 1024000 200 4096"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Build and install
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/ci/install.bash"
+        working-directory: /home/gpadmin
+      - name: Tests
+        run: su gpadmin -c 'bash ci/test.bash'
+      - name: Collect logs
+        if: always()
+        shell: bash
+        run: |
+          params=(
+            "./ d gpAdminLogs"
+            "gpdb_src/gpAux/gpdemo/datadirs/ d log"
+            "gpdb_src/gpAux/gpdemo/datadirs/ d pg_log"
+          )
+          for param in "${params[@]}"; do
+            read -r path type name <<< "$param"
+            find "$path" -name "$name" -type "$type" -exec tar -rf "/logs/$name.tar" {} \;
+          done
+        working-directory: /home/gpadmin
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pg_partman_${{ matrix.image }}_logs
+          path: /logs/*

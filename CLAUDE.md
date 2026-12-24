@@ -54,8 +54,12 @@ in `test/README_test.md`; the essentials:
   - `test/test_manual/`, `test/test_nonsuperuser/`, `test/test_no_search_path/`, `test/test_tablespace/` —
     scenario-specific setups, read each file before running.
   - `test/not_working_yet/` — known-broken/in-progress tests, not expected to pass.
-- CI (`.github/workflows/ci.yml`) runs this matrix against PostgreSQL 14–18 using `pgxn/pgxn-tools`,
-  installing into the `partman` schema and running `pg_prove` over the top-level `test` folder only.
+- CI (`.github/workflows/check.yml`) runs on pull requests in the Greengage 7 image
+  (`ghcr.io/greengagedb/greengage/ggdb7_ubuntu`): `ci/install.bash` creates a demo cluster and installs pgTAP
+  and pg_partman, then `ci/test.bash` runs the top-level `test` folder plus the `test_ggdb`,
+  `test_no_search_path`, `test_tablespace`, `test_procedure`, `test_nonsuperuser` and `test_bgw` subfolders
+  with the setup each needs (see `ci/README.md` to run it locally in docker). The upstream PostgreSQL
+  14–18 workflow (`.github/workflows/ci.yml`) is disabled in this fork.
 
 ## Architecture
 

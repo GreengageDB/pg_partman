@@ -7,6 +7,8 @@ on:
     - cron:  '0 12 5 * *' # Monthly at noon on the fifth
 jobs:
   build:
+    # Greengage: disabled, see check.yml
+    if: false
     strategy:
       matrix:
         pg: [18, 17, 16, 15, 14]
