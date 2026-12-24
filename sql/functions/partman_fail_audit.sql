@@ -1,14 +1,22 @@
-CREATE FUNCTION @extschema@._partman_fail_audit(
+CREATE FUNCTION @extschema@.partman_fail_audit(
     p_audit_id bigint
-    , p_step_id bigint
-    , p_message text
-) RETURNS integer
+    , p_step_id bigint DEFAULT NULL
+    , p_message text DEFAULT NULL
+    , p_from_exception boolean DEFAULT false
+) RETURNS void
     LANGUAGE plpgsql
     SET search_path = @extschema@, pg_catalog, pg_temp
     AS $$
-DECLARE
-    v_numrows integer;
 BEGIN
+    IF p_from_exception THEN
+        RAISE WARNING '%', p_message;
+        RETURN;
+    END IF;
+
+    IF coalesce(current_setting('gp_role', true), 'dispatch') <> 'dispatch' THEN
+        RAISE EXCEPTION 'partman_fail_audit() must be executed through the Greengage coordinator';
+    END IF;
+
     IF p_audit_id IS NULL THEN
         RAISE EXCEPTION 'Audit requires a non-NULL audit_id'
             USING ERRCODE = 'not_null_violation';
@@ -24,12 +32,9 @@ BEGIN
         END
     WHERE audit_id = p_audit_id;
 
-    GET DIAGNOSTICS v_numrows = ROW_COUNT;
-    IF v_numrows = 0 THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'Audit record with audit_id % does not exist', p_audit_id
             USING ERRCODE = 'no_data_found';
-    ELSIF v_numrows <> 1 THEN
-        RAISE EXCEPTION 'Audit failure affected % rows instead of one', v_numrows;
     END IF;
 
     IF p_step_id IS NOT NULL THEN
@@ -40,8 +45,7 @@ BEGIN
         WHERE step_id = p_step_id
             AND audit_id = p_audit_id;
 
-        GET DIAGNOSTICS v_numrows = ROW_COUNT;
-        IF v_numrows = 0 THEN
+        IF NOT FOUND THEN
             PERFORM 1
             FROM @extschema@.partman_audit_step
             WHERE step_id = p_step_id;
@@ -53,40 +57,7 @@ BEGIN
                 RAISE EXCEPTION 'Audit step with step_id % does not exist', p_step_id
                     USING ERRCODE = 'no_data_found';
             END IF;
-        ELSIF v_numrows <> 1 THEN
-            RAISE EXCEPTION 'Audit step failure affected % rows instead of one', v_numrows;
         END IF;
-    END IF;
-
-    RETURN 1;
-END
-$$;
-
-CREATE FUNCTION @extschema@.partman_fail_audit(
-    p_audit_id bigint
-    , p_step_id bigint DEFAULT NULL
-    , p_message text DEFAULT NULL
-    , p_from_exception boolean DEFAULT false
-) RETURNS void
-    LANGUAGE plpgsql
-    SET search_path = @extschema@, pg_catalog, pg_temp
-    AS $$
-DECLARE
-    v_result integer;
-BEGIN
-    IF p_from_exception THEN
-        RAISE WARNING '%', p_message;
-        RETURN;
-    END IF;
-
-    IF coalesce(current_setting('gp_role', true), 'dispatch') <> 'dispatch' THEN
-        RAISE EXCEPTION 'partman_fail_audit() must be executed through the Greengage coordinator';
-    END IF;
-
-    v_result := @extschema@._partman_fail_audit(p_audit_id, p_step_id, p_message);
-
-    IF v_result IS DISTINCT FROM 1 THEN
-        RAISE EXCEPTION 'Audit failure returned an invalid result: %', v_result;
     END IF;
 END
 $$;

@@ -31,7 +31,6 @@ Table of Contents
  - [Naming Length Limits](#naming-length-limits)
  - [Unique Constraints](#unique-constraints)
  - [Logging/Monitoring](#logging-monitoring)
- - [Audit](#audit)
 
 [Background Worker](#background-worker)
 [Extension Objects](#extension-objects)
@@ -163,46 +162,6 @@ pg_partman provides built-in audit logging for partition maintenance and does no
 Audit calls execute ordinary SQL in the caller's transaction. Records and steps become visible to other sessions only when that transaction commits, and they roll back with the caller's transaction or PL/pgSQL subtransaction. Logging does not require `dblink`, a second database connection, stored credentials, or an external service.
 
 The built-in audit subsystem records operation history and failure diagnostics. It does not implement pg_jobmon monitoring thresholds, consecutive-failure detection, or external alerts. External monitoring can query the audit tables directly.
-
-### <a id="audit">Audit</a>
-
-`partman_add_audit(p_message text, p_part_table text DEFAULT NULL) RETURNS bigint` creates a record in `partman_audit` with status `RUNNING`, an `audit_time` from `clock_timestamp()`, and a NULL `end_time`. The returned bigint identifies the new record. A NULL message is stored as NULL. `p_part_table` is descriptive text and is not checked against the database catalogs.
-
-`partman_add_audit_step(p_audit_id bigint, p_message text) RETURNS bigint` creates a record in `partman_audit_step` with status `PENDING` and a `step_time` from `clock_timestamp()`. The returned bigint identifies the new step. A NULL message is stored as NULL. A NULL audit ID raises a not-null violation, and an audit ID that does not identify an existing parent raises a foreign-key violation.
-
-`partman_update_audit_step(p_step_id bigint, p_status text, p_message text) RETURNS void` updates the status, message, and `step_time` of one existing step in the caller's transaction. It uses `clock_timestamp()` for the update time and preserves `step_id`, `audit_id`, the parent audit, and all other steps. Repeated updates are supported, and status values are stored without restrictions. NULL status and message values are stored as NULL. A NULL step ID raises a not-null violation, and a step ID that matches no record raises a no-data-found error after the local update reports zero affected rows.
-
-`partman_close_audit(p_audit_id bigint) RETURNS void` marks one existing audit as successfully completed by setting `status` to `OK` and `end_time` to `clock_timestamp()` in a local UPDATE. It preserves the audit identity, creation timestamp, table name, message, and all audit steps. Repeated completion is allowed and refreshes `end_time`; closing an audit previously marked `FAILED` changes its status to `OK`. The caller determines whether the operation succeeded. A NULL audit ID raises a not-null violation, and an audit ID that matches no record raises a no-data-found error after the local update reports zero affected rows.
-
-`partman_fail_audit(p_audit_id bigint, p_step_id bigint DEFAULT NULL, p_message text DEFAULT NULL, p_from_exception boolean DEFAULT false) RETURNS void` has ordinary and exception-handler modes. In ordinary mode (`p_from_exception` false or omitted), it marks one existing audit as `FAILED` and sets `end_time` to `clock_timestamp()`. When a step ID is supplied, the same local transaction sets that step to `CRITICAL`, updates `step_time` with `clock_timestamp()`, and replaces its message only when `p_message` is non-NULL. The step must belong to the specified audit. Without a step ID, existing steps are unchanged; a non-NULL diagnostic is appended to the parent message on a new line, or becomes the parent message if it was previously NULL. No records are created. Repeated failure is allowed and refreshes the selected timestamps; repeated step diagnostics replace the prior step message, while repeated parent-only diagnostics are appended. Failing an audit previously marked `OK` changes it to `FAILED`.
-
-A NULL audit ID raises a not-null violation in ordinary mode. A nonexistent audit or step raises a no-data-found error, and an audit/step ownership mismatch raises a foreign-key violation. All affected-row counts are checked in the caller's transaction. The parent is updated first and the step second; any validation or execution error rolls back both updates. A NULL `p_from_exception` is treated as false. In ordinary mode, validation and execution errors are raised. When `p_from_exception` is true, the function immediately executes `RAISE WARNING '%', p_message` and returns before coordinator validation, identifier validation, locks, or audit-table access. It does not alter any audit records. The caller retains control of the original exception and can use bare `RAISE` to propagate it.
-
-Greengage 7 accepts foreign key definitions on distributed tables but does not enforce them. The step function therefore validates the parent in the caller's transaction and holds a `KEY SHARE` lock on that parent row until the transaction ends. The lock allows concurrent steps for the same or different audits and blocks a concurrent parent deletion until the step commits. A direct parent deletion can still remove the parent after the step commits and leave existing steps orphaned; remove steps before their parent audit during cleanup. Ordinary failure logging independently enforces the audit/step relationship with both identifiers in its UPDATE predicate.
-
-These functions use local SQL and do not require `pg_jobmon` or `dblink`. Calls from Greengage segment executors are rejected. Roles must have USAGE on the pg_partman schema, EXECUTE on the required functions, and SELECT and INSERT on `partman_audit` and `partman_audit_step`. Updating steps requires UPDATE on `partman_audit_step`, and closing or failing audits requires UPDATE on `partman_audit`; failing a specific step requires UPDATE on both tables.
-
-Validation and local INSERT or UPDATE errors are raised to the caller except for the documented exception mode of `partman_fail_audit()`. A successful step update, audit close, or audit failure affects exactly one matching row per target table. Empty or multiple result rows and a NULL returned ID are also errors. Unexpected errors in ordinary execution mode are not suppressed.
-
-Updates of different steps and closes or failures of different audits can proceed concurrently. Greengage serializes concurrent changes to the same row only on that row; the last successfully committed operation determines the final completion timestamp. Failure logging always locks the parent audit before the selected step. Each UPDATE is distributed by the corresponding identity key, which remains unchanged along with the parent relationship, and each final status and timestamp comes from the same update.
-
-#### Maintenance transaction boundaries and durability
-
-A top-level `run_maintenance_proc()` call snapshots the eligible parent tables in maintenance order and processes each partition set in its own transaction. Each call to `run_maintenance()` runs inside a PL/pgSQL subtransaction. On success, the maintenance changes and all audit records for that set commit together. On failure, the subtransaction rolls back all maintenance and intermediate audit changes for that set. The procedure preserves the error diagnostics in local variables, writes a consolidated `FAILED` audit and `CRITICAL` step after leaving the failed subtransaction, commits that failure record, stops before any later partition sets, releases its advisory lock, and rethrows the diagnostics propagated by the existing maintenance handlers. Previously committed partition sets remain committed. The original error context is included in the failure step, and the rethrown hint identifies the parent table. Existing nested handlers can wrap an earlier error as `P0001` and include its context, detail, and hint in the error message.
-
-The existing session-level advisory lock is held across these commits to prevent concurrent maintenance procedures. The parent list is captured before the loop, so processing does not depend on a cursor remaining open across `COMMIT`. The background worker invokes this same top-level procedure and has the same logging behavior.
-
-Failed sets do not retain their intermediate step-level audit rows; the consolidated failure step is the durable diagnostic record. This replaces the former implementation, which used one independent `dblink` transaction per audit operation and could preserve every intermediate audit row despite caller rollback.
-
-Calling `run_maintenance()` directly does not commit or roll back the caller's transaction. Its successful audit history is durable only if the caller commits. An error stops maintenance and is propagated, so a direct call that aborts its enclosing transaction cannot provide a durable failure record. Calling the procedure from an existing explicit transaction or another context that disallows transaction control also cannot establish the per-set commits described above.
-
-Audit records never have autonomous-transaction semantics. In particular:
-
- * Records are visible to other sessions only after `COMMIT`.
- * An arbitrary rollback of an enclosing transaction removes any audit records that have not already been committed by a top-level procedure.
- * Backend termination, server crashes, transaction commit failures, query cancellation, and other unhandled exceptions can prevent failure information from being persisted.
- * Direct function execution and procedure execution inside an existing explicit transaction have weaker logging guarantees than top-level procedure execution.
- * A failure while writing the consolidated failure audit is emitted as a warning, and the original maintenance error is still propagated.
 
 Background Worker
 -----------------
