@@ -1,0 +1,63 @@
+CREATE FUNCTION @extschema@.partman_fail_audit(
+    p_audit_id bigint
+    , p_step_id bigint DEFAULT NULL
+    , p_message text DEFAULT NULL
+    , p_from_exception boolean DEFAULT false
+) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path = @extschema@, pg_catalog, pg_temp
+    AS $$
+BEGIN
+    IF p_from_exception THEN
+        RAISE WARNING '%', p_message;
+        RETURN;
+    END IF;
+
+    IF coalesce(current_setting('gp_role', true), 'dispatch') <> 'dispatch' THEN
+        RAISE EXCEPTION 'partman_fail_audit() must be executed through the Greengage coordinator';
+    END IF;
+
+    IF p_audit_id IS NULL THEN
+        RAISE EXCEPTION 'Audit requires a non-NULL audit_id'
+            USING ERRCODE = 'not_null_violation';
+    END IF;
+
+    UPDATE @extschema@.partman_audit
+    SET status = 'FAILED'
+        , end_time = clock_timestamp()
+        , message = CASE
+            WHEN p_step_id IS NULL AND p_message IS NOT NULL THEN
+                CASE WHEN message IS NULL THEN p_message ELSE message || E'\n' || p_message END
+            ELSE message
+        END
+    WHERE audit_id = p_audit_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Audit record with audit_id % does not exist', p_audit_id
+            USING ERRCODE = 'no_data_found';
+    END IF;
+
+    IF p_step_id IS NOT NULL THEN
+        UPDATE @extschema@.partman_audit_step
+        SET status = 'CRITICAL'
+            , message = coalesce(p_message, message)
+            , step_time = clock_timestamp()
+        WHERE step_id = p_step_id
+            AND audit_id = p_audit_id;
+
+        IF NOT FOUND THEN
+            PERFORM 1
+            FROM @extschema@.partman_audit_step
+            WHERE step_id = p_step_id;
+
+            IF FOUND THEN
+                RAISE EXCEPTION 'Audit step with step_id % does not belong to audit_id %', p_step_id, p_audit_id
+                    USING ERRCODE = 'foreign_key_violation';
+            ELSE
+                RAISE EXCEPTION 'Audit step with step_id % does not exist', p_step_id
+                    USING ERRCODE = 'no_data_found';
+            END IF;
+        END IF;
+    END IF;
+END
+$$;

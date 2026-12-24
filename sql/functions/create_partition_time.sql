@@ -21,9 +21,6 @@ v_exists                        smallint;
 v_inherit_privileges            boolean;
 v_job_id                        bigint;
 v_jobmon                        boolean;
-v_jobmon_schema                 text;
-v_new_search_path               text;
-v_old_search_path               text;
 v_parent_oid                    oid;
 v_parent_schema                 text;
 v_parent_tablename              text;
@@ -99,22 +96,11 @@ IF v_control_type <> 'time' THEN
     END IF;
 END IF;
 
-IF v_jobmon THEN
-    SELECT nspname INTO v_jobmon_schema FROM pg_catalog.pg_namespace n, pg_catalog.pg_extension e WHERE e.extname = 'pg_jobmon'::name AND e.extnamespace = n.oid;
-    IF v_jobmon_schema IS NOT NULL THEN
-        SELECT current_setting('search_path') INTO v_old_search_path;
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_new_search_path := format('%s,%s',v_jobmon_schema, v_old_search_path);
-            EXECUTE format('SET LOCAL search_path TO %s', v_new_search_path);
-        END IF;
-    END IF;
-END IF;
-
 -- Determine if this table is a child of a subpartition parent. If so, get limits of what child tables can be created based on parent suffix
 SELECT sub_min::timestamptz, sub_max::timestamptz INTO v_sub_timestamp_min, v_sub_timestamp_max FROM @extschema@.check_subpartition_limits(p_parent_table, 'time');
 
-IF v_jobmon_schema IS NOT NULL THEN
-    v_job_id := add_job(format('PARTMAN CREATE TABLE: %s', p_parent_table));
+IF v_jobmon THEN
+    v_job_id := @extschema@.partman_add_audit(format('PARTMAN CREATE TABLE: %s', p_parent_table), p_parent_table);
 END IF;
 
 v_partition_expression := CASE
@@ -133,8 +119,10 @@ FOREACH v_time IN ARRAY p_partition_times LOOP
     EXCEPTION WHEN datetime_field_overflow THEN
         RAISE WARNING 'Attempted partition time interval is outside PostgreSQL''s supported time range.
             Child partition creation after time % skipped', v_time;
-        v_step_overflow_id := add_step(v_job_id, 'Attempted partition time interval is outside PostgreSQL''s supported time range.');
-        PERFORM update_step(v_step_overflow_id, 'CRITICAL', 'Child partition creation after time '||v_time||' skipped');
+        IF v_jobmon THEN
+            v_step_overflow_id := @extschema@.partman_add_audit_step(v_job_id, 'Attempted partition time interval is outside PostgreSQL''s supported time range.');
+            PERFORM @extschema@.partman_update_audit_step(v_step_overflow_id, 'CRITICAL', 'Child partition creation after time '||v_time||' skipped');
+        END IF;
 
         CONTINUE;
     END;
@@ -164,8 +152,8 @@ FOREACH v_time IN ARRAY p_partition_times LOOP
         CONTINUE;
     END IF;
 
-    IF v_jobmon_schema IS NOT NULL THEN
-        v_step_id := add_step(v_job_id, format('Creating new partition %s.%s with interval from %s to %s'
+    IF v_jobmon THEN
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Creating new partition %s.%s with interval from %s to %s'
                                                 , v_parent_schema
                                                 , v_partition_name
                                                 , v_partition_timestamp_start
@@ -279,8 +267,8 @@ FOREACH v_time IN ARRAY p_partition_times LOOP
         PERFORM @extschema@.apply_privileges(v_parent_schema, v_parent_tablename, v_parent_schema, v_partition_name, v_job_id);
     END IF;
 
-    IF v_jobmon_schema IS NOT NULL THEN
-        PERFORM update_step(v_step_id, 'OK', 'Done');
+    IF v_jobmon THEN
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
     END IF;
 
     -- Will only loop once and only if sub_partitioning is actually configured
@@ -320,8 +308,8 @@ FOREACH v_time IN ARRAY p_partition_times LOOP
         FROM @extschema@.part_config_sub
         WHERE sub_parent = p_parent_table
     LOOP
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_step_id := add_step(v_job_id, format('Subpartitioning %s.%s', v_parent_schema, v_partition_name));
+        IF v_jobmon THEN
+            v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Subpartitioning %s.%s', v_parent_schema, v_partition_name));
         END IF;
         v_sql := format('SELECT @extschema@.create_partition(
                  p_parent_table := %L
@@ -386,16 +374,16 @@ FOREACH v_time IN ARRAY p_partition_times LOOP
 
 END LOOP;
 
-IF v_jobmon_schema IS NOT NULL THEN
+IF v_jobmon THEN
     IF v_partition_created = false THEN
-        v_step_id := add_step(v_job_id, format('No partitions created for partition set: %s. Attempted intervals: %s', p_parent_table, p_partition_times));
-        PERFORM update_step(v_step_id, 'OK', 'Done');
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('No partitions created for partition set: %s. Attempted intervals: %s', p_parent_table, p_partition_times));
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
     END IF;
 
     IF v_step_overflow_id IS NOT NULL THEN
-        PERFORM fail_job(v_job_id);
+        PERFORM @extschema@.partman_fail_audit(v_job_id);
     ELSE
-        PERFORM close_job(v_job_id);
+        PERFORM @extschema@.partman_close_audit(v_job_id);
     END IF;
 END IF;
 
@@ -407,15 +395,13 @@ EXCEPTION
                                 ex_context = PG_EXCEPTION_CONTEXT,
                                 ex_detail = PG_EXCEPTION_DETAIL,
                                 ex_hint = PG_EXCEPTION_HINT;
-        IF v_jobmon_schema IS NOT NULL THEN
-            IF v_job_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_job(%L)', v_jobmon_schema, format('PARTMAN CREATE TABLE: %s', p_parent_table)) INTO v_job_id;
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before job logging started'')', v_jobmon_schema, v_job_id, p_parent_table) INTO v_step_id;
-            ELSIF v_step_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before first step logged'')', v_jobmon_schema, v_job_id) INTO v_step_id;
-            END IF;
-            EXECUTE format('SELECT %I.update_step(%s, ''CRITICAL'', %L)', v_jobmon_schema, v_step_id, 'ERROR: '||coalesce(SQLERRM,'unknown'));
-            EXECUTE format('SELECT %I.fail_job(%s)', v_jobmon_schema, v_job_id);
+        IF v_jobmon THEN
+            PERFORM @extschema@.partman_fail_audit(
+                p_audit_id => v_job_id,
+                p_step_id => v_step_id,
+                p_message => 'ERROR: ' || coalesce(SQLERRM, 'unknown'),
+                p_from_exception => true
+            );
         END IF;
         RAISE EXCEPTION '%
 CONTEXT: %

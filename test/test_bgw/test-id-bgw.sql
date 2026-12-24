@@ -1,6 +1,6 @@
 -- ########## ID TESTS WITH BACKGROUND WORKER RUNNING ##########
 -- Additional tests:
-    -- turn off pg_jobmon logging
+    -- turn off built-in audit logging
     -- UNLOGGED
     -- retention
     -- fk reference

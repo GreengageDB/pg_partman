@@ -1,5 +1,10 @@
 5.5.1
 =====
+BREAKING CHANGES
+----------------
+ - Replace dblink-based autonomous audit logging with local transactional SQL. Ordinary audit records now commit or roll back with their caller. Top-level `run_maintenance_proc()` commits each successful partition set with its audit history; on failure it rolls back that set, commits a consolidated failure audit, stops processing later sets, and propagates the maintenance error. Intermediate audit steps from failed sets are rolled back. See the Audit documentation for direct-function and enclosing-transaction limitations.
+ - Remove the dblink dependency and the `pg_partman.audit_conninfo` setting used by the former audit implementation.
+
 BUG FIXES
 ---------
  - Fix variable assignment misalignment in partition_data_time() when using the p_lock_wait parameter. (Github PR #871 & #878)

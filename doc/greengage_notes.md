@@ -26,6 +26,23 @@ gpstop -raf
 
 Tests in the pg_partman are using the pgtap extension https://github.com/theory/pgtap
 
+### Audit tests
+
+The audit regression tests require no `dblink` extension or connection configuration. Audit calls use the caller's transaction. The tests use unique schemas or tracked IDs for cleanup and should run in autocommit mode, preferably in a fresh test database:
+
+```bash
+pg_prove -d postgres -ovf test/test_ggdb/test-audit.sql
+pg_prove -d postgres -ovf test/test_ggdb/test-audit-integration.sql
+test/test_ggdb/test-audit-concurrency.sh
+test/test_procedure/test-run-maintenance-procedure.sh
+```
+
+`test-audit.sql` covers the five audit APIs, one complete transaction/subtransaction rollback lifecycle, validation, atomicity, and coordinator guards. `test-audit-integration.sql` covers real partition operations, nested audit ownership, failure propagation, maintenance, and retention. The procedure test separately covers per-set commit boundaries, persisted failure diagnostics, secondary audit failure, and advisory locking.
+
+The concurrency test requires `psql` on `PATH` (or set `PSQL` to its path) and uses independent client processes to check Greengage locking and parent/step consistency. Set `AUDIT_TEST_TIMEOUT` to change the per-call timeout in seconds.
+
+`run_maintenance_proc()` holds its established session-level advisory lock across per-set commits. It snapshots the parent list before looping to avoid cursor lifetime differences across `COMMIT`. PL/pgSQL subtransactions roll back coordinator and segment work for a failed set, and error diagnostics returned to the coordinator are persisted only after that subtransaction ends. Function-level `search_path` settings remain scoped to their calls. See `doc/pg_partman.md` for durability limitations.
+
 ### Basic tests
 Prerequirements:
 ```sql
@@ -62,6 +79,8 @@ gpstop -u
 
 pg_prove -d postgres -ovf test/test_bgw/test-id-bgw.sql
 pg_prove -d postgres -ovf test/test_bgw/test-time-daily-bgw.sql
+# Run in a fresh database without dblink or other automatic partition sets
+pg_prove -d postgres -ovf test/test_bgw/test-maintenance-audit-failure-bgw.sql
 # For the test-id-bgw-mixed-case-schema.sql test, it is require to create pg_partman 
 # extension in the "PartMan" scheme (see test file header).
 pg_prove -d postgres -ovf test/test_bgw/test-id-bgw-mixed-case-schema.sql

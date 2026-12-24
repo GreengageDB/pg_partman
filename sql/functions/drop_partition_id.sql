@@ -25,10 +25,7 @@ v_drop_count                        int := 0;
 v_index                             record;
 v_job_id                            bigint;
 v_jobmon                            boolean;
-v_jobmon_schema                     text;
 v_max                               bigint;
-v_new_search_path                   text;
-v_old_search_path                   text;
 v_parent_schema                     text;
 v_parent_tablename                  text;
 v_partition_interval                bigint;
@@ -119,17 +116,6 @@ IF v_control_type <> 'id' THEN
     RAISE EXCEPTION 'Data type of control column in given partition set is not an integer type';
 END IF;
 
-IF v_jobmon THEN
-    SELECT nspname INTO v_jobmon_schema FROM pg_catalog.pg_namespace n, pg_catalog.pg_extension e WHERE e.extname = 'pg_jobmon'::name AND e.extnamespace = n.oid;
-    IF v_jobmon_schema IS NOT NULL THEN
-        SELECT current_setting('search_path') INTO v_old_search_path;
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_new_search_path := format('%s,%s',v_jobmon_schema, v_old_search_path);
-            EXECUTE format('SET LOCAL search_path TO %s', v_new_search_path);
-        END IF;
-    END IF;
-END IF;
-
 IF p_keep_table IS NOT NULL THEN
     v_retention_keep_table = p_keep_table;
 END IF;
@@ -178,13 +164,13 @@ LOOP
             CONTINUE;
         END IF;
 
-        -- Only create a jobmon entry if there's actual retention work done
-        IF v_jobmon_schema IS NOT NULL AND v_job_id IS NULL THEN
-            v_job_id := add_job(format('PARTMAN DROP ID PARTITION: %s', p_parent_table));
+        -- Only create an audit entry if there's actual retention work done
+        IF v_jobmon AND v_job_id IS NULL THEN
+            v_job_id := @extschema@.partman_add_audit(format('PARTMAN DROP ID PARTITION: %s', p_parent_table), p_parent_table);
         END IF;
 
-        IF v_jobmon_schema IS NOT NULL THEN
-            v_step_id := add_step(v_job_id, format('Detach/Uninherit table %s.%s from %s', v_row.partition_schemaname, v_row.partition_tablename, p_parent_table));
+        IF v_jobmon THEN
+            v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Detach/Uninherit table %s.%s from %s', v_row.partition_schemaname, v_row.partition_tablename, p_parent_table));
         END IF;
 
         IF v_retention_keep_table = true OR v_retention_schema IS NOT NULL THEN
@@ -212,8 +198,8 @@ LOOP
                     LEFT JOIN pg_catalog.pg_constraint con ON i.indexrelid = con.conindid
                     JOIN child_info ON i.indrelid = child_info.oid
                 LOOP
-                    IF v_jobmon_schema IS NOT NULL THEN
-                        v_step_id := add_step(v_job_id, format('Drop index %s from %s.%s'
+                    IF v_jobmon THEN
+                        v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Drop index %s from %s.%s'
                             , v_index.name
                             , v_row.partition_schemaname
                             , v_row.partition_tablename));
@@ -223,8 +209,8 @@ LOOP
                     ELSE
                         EXECUTE format('DROP INDEX %I.%I', v_row.partition_schemaname, v_index.name);
                     END IF;
-                    IF v_jobmon_schema IS NOT NULL THEN
-                        PERFORM update_step(v_step_id, 'OK', 'Done');
+                    IF v_jobmon THEN
+                        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
                     END IF;
                 END LOOP;
             END IF; -- end v_retention_keep_index IF
@@ -248,8 +234,8 @@ LOOP
 
         IF v_retention_schema IS NULL THEN
             IF v_retention_keep_table = false THEN
-                IF v_jobmon_schema IS NOT NULL THEN
-                    v_step_id := add_step(v_job_id, format('Drop table %s.%s', v_row.partition_schemaname, v_row.partition_tablename));
+                IF v_jobmon THEN
+                    v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Drop table %s.%s', v_row.partition_schemaname, v_row.partition_tablename));
                 END IF;
                 IF v_detach_before_drop THEN
                     v_sql := format('ALTER TABLE %I.%I DETACH PARTITION %I.%I'
@@ -261,8 +247,8 @@ LOOP
                 END IF;
                 v_sql := 'DROP TABLE %I.%I';
                 EXECUTE format(v_sql, v_row.partition_schemaname, v_row.partition_tablename);
-                IF v_jobmon_schema IS NOT NULL THEN
-                    PERFORM update_step(v_step_id, 'OK', 'Done');
+                IF v_jobmon THEN
+                    PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
                 END IF;
             END IF;
         ELSE -- Move to new schema
@@ -284,8 +270,8 @@ LOOP
                 RAISE EXCEPTION 'The target retention schema must be owned by the same role that owns the child table. This helps prevent taking over child tables in multi-tenant environments.';
             END IF;
 
-            IF v_jobmon_schema IS NOT NULL THEN
-                v_step_id := add_step(v_job_id, format('Moving table %s.%s to schema %s'
+            IF v_jobmon THEN
+                v_step_id := @extschema@.partman_add_audit_step(v_job_id, format('Moving table %s.%s to schema %s'
                                                         , v_row.partition_schemaname
                                                         , v_row.partition_tablename
                                                         , v_retention_schema));
@@ -296,8 +282,8 @@ LOOP
                     , v_row.partition_tablename
                     , v_retention_schema);
 
-            IF v_jobmon_schema IS NOT NULL THEN
-                PERFORM update_step(v_step_id, 'OK', 'Done');
+            IF v_jobmon THEN
+                PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', 'Done');
             END IF;
         END IF; -- End retention schema if
 
@@ -310,11 +296,11 @@ LOOP
 
 END LOOP; -- End child table loop
 
-IF v_jobmon_schema IS NOT NULL THEN
+IF v_jobmon THEN
     IF v_job_id IS NOT NULL THEN
-        v_step_id := add_step(v_job_id, 'Finished partition drop maintenance');
-        PERFORM update_step(v_step_id, 'OK', format('%s partitions dropped.', v_drop_count));
-        PERFORM close_job(v_job_id);
+        v_step_id := @extschema@.partman_add_audit_step(v_job_id, 'Finished partition drop maintenance');
+        PERFORM @extschema@.partman_update_audit_step(v_step_id, 'OK', format('%s partitions dropped.', v_drop_count));
+        PERFORM @extschema@.partman_close_audit(v_job_id);
     END IF;
 END IF;
 
@@ -326,15 +312,13 @@ EXCEPTION
                                 ex_context = PG_EXCEPTION_CONTEXT,
                                 ex_detail = PG_EXCEPTION_DETAIL,
                                 ex_hint = PG_EXCEPTION_HINT;
-        IF v_jobmon_schema IS NOT NULL THEN
-            IF v_job_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_job(%L)', v_jobmon_schema, format('PARTMAN DROP ID PARTITION: %s', p_parent_table)) INTO v_job_id;
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before job logging started'')', v_jobmon_schema, v_job_id, p_parent_table) INTO v_step_id;
-            ELSIF v_step_id IS NULL THEN
-                EXECUTE format('SELECT %I.add_step(%s, ''EXCEPTION before first step logged'')', v_jobmon_schema, v_job_id) INTO v_step_id;
-            END IF;
-            EXECUTE format('SELECT %I.update_step(%s, ''CRITICAL'', %L)', v_jobmon_schema, v_step_id, 'ERROR: '||coalesce(SQLERRM,'unknown'));
-            EXECUTE format('SELECT %I.fail_job(%s)', v_jobmon_schema, v_job_id);
+        IF v_jobmon THEN
+            PERFORM @extschema@.partman_fail_audit(
+                p_audit_id => v_job_id,
+                p_step_id => v_step_id,
+                p_message => 'ERROR: ' || coalesce(SQLERRM, 'unknown'),
+                p_from_exception => true
+            );
         END IF;
         RAISE EXCEPTION '%
 CONTEXT: %

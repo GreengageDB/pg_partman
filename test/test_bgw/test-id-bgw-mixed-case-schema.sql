@@ -1,6 +1,6 @@
 -- ########## ID TESTS WITH BACKGROUND WORKER RUNNING ##########
 -- Additional tests:
-    -- turn off pg_jobmon logging
+    -- turn off built-in audit logging
     -- retention
     -- fk reference
 -- Set the pg_partman_bgw.interval setting in postgresql.conf to 10 seconds (or less) in order for this test suite to pass successfully.
