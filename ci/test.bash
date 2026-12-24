@@ -164,7 +164,11 @@ group_bgw() {
   return "$rc"
 }
 
-groups=("${@:-${ALL_GROUPS[@]}}")
+if (( $# > 0 )); then
+  groups=("$@")
+else
+  groups=("${ALL_GROUPS[@]}")
+fi
 for group in "${groups[@]}"; do
   if ! declare -F "group_$group" > /dev/null; then
     echo "Unknown test group: $group (known groups: ${ALL_GROUPS[*]})" >&2
