@@ -71,6 +71,7 @@ BEGIN
  * Leaves old parent table as is and does not change name of new table.
  */
 
+PERFORM pg_advisory_xact_lock(hashtext('pg_partman partition_maintenance'));
 v_adv_lock := pg_try_advisory_xact_lock(hashtext('pg_partman undo_partition'));
 IF v_adv_lock = 'false' THEN
     RAISE NOTICE 'undo_partition already running.';

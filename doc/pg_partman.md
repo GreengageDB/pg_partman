@@ -462,6 +462,7 @@ RETURNS void
  * You can also use the included background worker (BGW) to have this automatically run for you by PostgreSQL itself. Note that the `p_parent_table` parameter is not available with this method, so if you need to run it for a specific partition set, you must do that manually or scheduled externally. The other parameters have postgresql.conf values that can be set. See BGW section earlier in this documentation.
  * This function also maintains the partition retention system for any partitions sets that have it turned on (see **About** and part_config table below).
  * Every run checks for all tables listed in the **part_config** table with **automatic_maintenance** set to true and either creates new partitions for them or runs their retention policy.
+ * This function and `undo_partition()` use a shared advisory lock to serialize their work and avoid partition maintenance deadlocks.
  * By default, all partition sets have automatic_maintenance set to true.
  * New partitions are only created if the number of child tables ahead of the current one is less than the premake value, so you can run this more often than needed without fear of needlessly creating more partitions.
  * `p_parent_table` - an optional parameter that if passed will cause `run_maintenance()` to be run for ONLY that given table, no matter what automatic_maintenance is set to. High transaction rate tables can cause contention when maintenance is being run for many tables at the same time, so this allows finer control of when partition maintenance is run for specific tables. Note that this will also cause the retention system to only be run for the given table as well.
@@ -699,6 +700,7 @@ RETURNS record
  * Undo a partition set created by `pg_partman`. This function MOVES the data from the child tables to the given target table.
  * If you are trying to un-partition a large amount of data automatically, it is recommended to use the `undo_partition_proc()` procedure to do the same thing. This will greatly reduce issues caused by long running transactions and data contention.
  * When this function is run, the **`undo_in_progress`** column in the configuration table is set to true. This causes all partition creation and retention management to stop.
+ * This function and `run_maintenance()` use a shared advisory lock to serialize their work and avoid partition maintenance deadlocks.
  * By default, partitions are not DROPPED, they are DETACHed. This leave previous child tables as empty, independent tables.
  * Without setting either batch argument manually, each run of the function will move all the data from a single partition into the target.
  * Once all child tables have been uninherited/dropped, the configuration data is removed from `pg_partman` automatically.

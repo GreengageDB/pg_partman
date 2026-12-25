@@ -1,4 +1,5 @@
 test: maintenance_lock
+test: undo_maintenance_lock
 
 # tests which require global deadlock detector to be set
 test: gdd_prepare
