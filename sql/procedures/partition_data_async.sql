@@ -180,15 +180,15 @@ IF v_control_type = 'time' THEN
                 WHILE v_temp_batch_min_timestamp IS NOT NULL
                 LOOP
                     -- start batch transaction to move data from temp to real child table
-                    v_filter := format('%1$s >= %2$L AND %1$s < %3$L'
+                    v_filter := pg_catalog.format('%1$s >= %2$L AND %1$s < %3$L'
                         , v_partition_expression
                         , v_temp_batch_min_timestamp
                         , v_temp_batch_min_timestamp + p_interval::interval);
 
-                    v_sql := format('DELETE FROM %1$s where
+                    v_sql := pg_catalog.format('DELETE FROM %1$s where
                         (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, %4$L)) and %5$s'
                         , v_temp_storage_table
-                        , format('%I.%I', v_target_child_schemaname, v_target_child_tablename)
+                        , pg_catalog.format('%I.%I', v_target_child_schemaname, v_target_child_tablename)
                         , v_column_list_filtered
                         , v_filter
                         , v_filter);
@@ -248,7 +248,7 @@ IF v_control_type = 'time' THEN
             END IF;
 
             -- start batch transaction to move data from default to temp
-            v_filter := format('%1$s >= %2$L AND %1$s < %3$L'
+            v_filter := pg_catalog.format('%1$s >= %2$L AND %1$s < %3$L'
                 , v_partition_expression
                 , v_default_batch_min_timestamp
                 , v_default_batch_max_timestamp);
@@ -257,7 +257,7 @@ IF v_control_type = 'time' THEN
                 (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_default_schemaname
                 , v_default_tablename
-                , format('%I.%I', v_default_schemaname, v_default_tablename)
+                , pg_catalog.format('%I.%I', v_default_schemaname, v_default_tablename)
                 , v_temp_storage_table
                 , v_column_list_filtered
                 , v_filter

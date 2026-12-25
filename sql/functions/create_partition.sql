@@ -613,7 +613,7 @@ IF p_default_table THEN
     v_sql := 'CREATE';
 
     -- Same INCLUDING list is used in create_partition_*(). INDEXES is handled when partition is attached if it's supported.
-    v_sql := v_sql || format(' TABLE IF NOT EXISTS %I.%I (LIKE %I.%I INCLUDING COMMENTS INCLUDING CONSTRAINTS INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING STATISTICS INCLUDING STORAGE INCLUDING ENCODING INCLUDING RELOPT INCLUDING AM)'
+    v_sql := v_sql || pg_catalog.format(' TABLE IF NOT EXISTS %I.%I (LIKE %I.%I INCLUDING COMMENTS INCLUDING CONSTRAINTS INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING STATISTICS INCLUDING STORAGE INCLUDING ENCODING INCLUDING RELOPT INCLUDING AM)'
         , v_parent_schemaname, v_default_partition, v_parent_schemaname, v_parent_tablename);
     IF v_parent_tablespace IS NOT NULL THEN
         v_sql := format('%s TABLESPACE %I ', v_sql, v_parent_tablespace);

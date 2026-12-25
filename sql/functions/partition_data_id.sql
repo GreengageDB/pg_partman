@@ -217,16 +217,16 @@ FOR i IN 1..p_batch_count LOOP
         -- Must use full column list here since the temp table cannot have generated/identity values for defaults.
         --      This allows for all scenarios where some people may want newly generated values and others may not.
         --      Those that want them are handled by the filtered column list when moving to the real table
-        v_filter := format('%1$I >= %2$s AND %1$I < %3$s'
+        v_filter := pg_catalog.format('%1$I >= %2$s AND %1$I < %3$s'
             , v_control
             , v_min_partition_id
             , v_max_partition_id);
 
-        EXECUTE format('DELETE FROM %1$I.%2$I WHERE
+        EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
             (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
             , v_source_schemaname
             , v_source_tablename
-            , format('%I.%I', v_source_schemaname, v_source_tablename)
+            , pg_catalog.format('%I.%I', v_source_schemaname, v_source_tablename)
             , 'partman_temp_data_storage'
             , v_column_list_full
             , v_filter
@@ -234,27 +234,27 @@ FOR i IN 1..p_batch_count LOOP
 
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_id(p_parent_table, v_partition_id);
-        EXECUTE format('DELETE FROM partman_temp_data_storage where
+        EXECUTE pg_catalog.format('DELETE FROM partman_temp_data_storage where
             (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, NULL, %4$L))'
             , 'partman_temp_data_storage'
-            , format('%I.%I', v_parent_schemaname, v_current_partition_name)
+            , pg_catalog.format('%I.%I', v_parent_schemaname, v_current_partition_name)
             , v_column_list_filtered
             , v_override_statement);
     ELSE
 
         -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_id(p_parent_table, v_partition_id);
-        v_filter := format('%1$I >= %2$s AND %1$I < %3$s'
+        v_filter := pg_catalog.format('%1$I >= %2$s AND %1$I < %3$s'
             , v_control
             , v_min_partition_id
             , v_max_partition_id);
 
-        EXECUTE format('DELETE FROM ONLY %1$I.%2$I WHERE
+        EXECUTE pg_catalog.format('DELETE FROM ONLY %1$I.%2$I WHERE
             (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L, %7$L)) and %8$s'
             , v_source_schemaname
             , v_source_tablename
-            , format('ONLY %I.%I', v_source_schemaname, v_source_tablename)
-            , format('%I.%I', v_parent_schemaname, v_current_partition_name)
+            , pg_catalog.format('ONLY %I.%I', v_source_schemaname, v_source_tablename)
+            , pg_catalog.format('%I.%I', v_parent_schemaname, v_current_partition_name)
             , v_column_list_filtered
             , v_filter
             , v_override_statement
