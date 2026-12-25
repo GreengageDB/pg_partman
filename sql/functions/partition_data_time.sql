@@ -340,6 +340,7 @@ FOR i IN 1..p_batch_count LOOP
                 , v_min_partition_timestamp
                 , v_max_partition_timestamp);
 
+            EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_source_schemaname, v_source_tablename);
             EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I where
                 (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_source_schemaname
@@ -353,6 +354,7 @@ FOR i IN 1..p_batch_count LOOP
             -- Set analyze to true if a table is created
         v_analyze := @extschema@.create_partition_time(p_parent_table, v_partition_timestamp);
 
+        EXECUTE 'LOCK TABLE partman_temp_data_storage IN SHARE ROW EXCLUSIVE MODE';
         EXECUTE pg_catalog.format('DELETE FROM %1$s where
             (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, NULL, %4$L))'
             , v_temp_storage_table
@@ -372,6 +374,7 @@ FOR i IN 1..p_batch_count LOOP
             , v_min_partition_timestamp
             , v_max_partition_timestamp);
 
+        EXECUTE pg_catalog.format('LOCK TABLE ONLY %I.%I IN SHARE ROW EXCLUSIVE MODE', v_source_schemaname, v_source_tablename);
         EXECUTE pg_catalog.format('DELETE FROM ONLY %1$I.%2$I WHERE
             (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L, %7$L)) and %8$s'
             , v_source_schemaname

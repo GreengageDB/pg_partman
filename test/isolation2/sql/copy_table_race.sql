@@ -11,6 +11,8 @@ INSERT INTO public.race_src SELECT g, 'old' FROM generate_series(1, 10) g;
 1: BEGIN;
 1: LOCK TABLE public.race_dst IN ACCESS EXCLUSIVE MODE;
 
+2: BEGIN;
+2: LOCK TABLE public.race_src IN SHARE ROW EXCLUSIVE MODE;
 2&: DELETE FROM public.race_src
 WHERE (select * from partman.__copy_table('public.race_src', 'public.race_dst', 'id, v', 'id >= 1 AND id < 100'))
   AND id >= 1 AND id < 100;
@@ -19,6 +21,7 @@ WHERE (select * from partman.__copy_table('public.race_src', 'public.race_dst', 
 
 1: COMMIT;
 2<:
+2: COMMIT;
 3<:
 
 SELECT 'source' AS tbl, * FROM public.race_src

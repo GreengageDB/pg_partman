@@ -339,6 +339,7 @@ LOOP
                     , v_partition_expression
                     , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
 
+                EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_parent_schema, v_child_table);
                 EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
                     (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                     , v_parent_schema
@@ -355,6 +356,7 @@ LOOP
                     , v_time_encoder_safe
                     , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
 
+                EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_parent_schema, v_child_table);
                 EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
                     (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                     , v_parent_schema
@@ -418,6 +420,7 @@ LOOP
                 , v_partition_expression
                 , v_child_min_id + (v_batch_interval_id * v_inner_loop_count));
 
+            EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_parent_schema, v_child_table);
             EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
                 (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_parent_schema

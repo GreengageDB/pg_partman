@@ -2,6 +2,20 @@
 
 Currently only Greengage 7 is supported.
 
+## Differences from upstream
+
+pg_partman on Greengage 7 is different from upstream pg_partman 5.5.1 in the items that follow.
+
+- The extension requires PostgreSQL 12 rather than PostgreSQL 14, matching Greengage 7.
+- The extension does not create the foreign key from `part_config_sub` to `part_config`. `config_cleanup()`, `drop_partition_id()`, `drop_partition_time()` and `undo_partition()` delete the rows in `part_config_sub` themselves.
+- `partition_data_id()`, `partition_data_time()`, `undo_partition()` and `partition_data_async()` move data through `__copy_table()` with `EXECUTE ON INITPLAN`. A common table expression (CTE) in Greengage can have only one writable clause.
+- Callers take a `SHARE ROW EXCLUSIVE` lock on the source table before each `DELETE` that uses `__copy_table()`, so the statement snapshot is taken after concurrent transactions have committed. `undo_partition()` and `run_maintenance()` also share the `pg_partman partition_maintenance` advisory lock to serialize their work.
+- The extension creates the partitions with `INCLUDING ENCODING INCLUDING RELOPT INCLUDING AM` and not with `INCLUDING COMPRESSION`. This option is available only in PostgreSQL 14 and later. Row- and column-oriented append-optimized tables and their storage options are supported.
+- Greengage explicitly distributes `part_config` by `parent_table` and `part_config_sub` by `sub_parent`. New ID and time partitions, default partitions, and automatically created template tables explicitly inherit the parent's distribution clause with `pg_get_table_distributedby()`.
+- `partition_data_async()` uses a parent-specific temporary table named `partman_tmp_storage_<parent>` rather than the generic upstream temporary table.
+- The background worker starts only on the coordinator (`GP_ROLE_DISPATCH`) and uses Greengage-specific portal and SPI execution code.
+- Some tests are different on Greengage. For most of these changes, a `-- GGDB:` comment in the test gives the reason. These include differences in parent-level `GRANT` and `REVOKE` behavior, primary key and unique index restrictions, the default sequence cache, and publication support on a partition root. Greengage also has a separate isolation2 suite with global deadlock detector and concurrency tests.
+
 ## Background worker
 
 To activate a background worker:
@@ -25,6 +39,8 @@ gpstop -raf
 ## Tests
 
 Tests in the pg_partman are using the pgtap extension https://github.com/theory/pgtap
+
+Do not run the tests in `test/test_pg17plus/` and `test/not_working_yet/`. The first group is for PostgreSQL 17 and later. The second group contains defective or incomplete tests.
 
 ### Basic tests
 Prerequirements:

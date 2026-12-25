@@ -23,6 +23,10 @@ BEGIN
 1: LOCK TABLE public.race_dst IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE
 
+2: BEGIN;
+BEGIN
+2: LOCK TABLE public.race_src IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE
 2&: DELETE FROM public.race_src WHERE (select * from partman.__copy_table('public.race_src', 'public.race_dst', 'id, v', 'id >= 1 AND id < 100')) AND id >= 1 AND id < 100;  <waiting ...>
 
 3>: INSERT INTO public.race_src VALUES (50, 'new');  <waiting ...>
@@ -31,6 +35,8 @@ LOCK TABLE
 COMMIT
 2<:  <... completed>
 DELETE 10
+2: COMMIT;
+COMMIT
 3<:  <... completed>
 INSERT 0 1
 

@@ -185,6 +185,7 @@ IF v_control_type = 'time' THEN
                         , v_temp_batch_min_timestamp
                         , v_temp_batch_min_timestamp + p_interval::interval);
 
+                    EXECUTE pg_catalog.format('LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE', v_temp_storage_table);
                     v_sql := pg_catalog.format('DELETE FROM %1$s where
                         (select * from @extschema@.__copy_table(%1$L, %2$L, %3$L, %4$L)) and %5$s'
                         , v_temp_storage_table
@@ -253,6 +254,7 @@ IF v_control_type = 'time' THEN
                 , v_default_batch_min_timestamp
                 , v_default_batch_max_timestamp);
 
+            EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_default_schemaname, v_default_tablename);
             EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
                 (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_default_schemaname

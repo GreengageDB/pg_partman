@@ -32,13 +32,12 @@ CREATE TABLE @extschema@.part_config (
     , async_partitioning_in_progress text
     , CONSTRAINT part_config_parent_table_pkey PRIMARY KEY (parent_table)
     , CONSTRAINT positive_premake_check CHECK (premake > 0)
-);
+) DISTRIBUTED BY (parent_table);
 
 CREATE INDEX part_config_type_idx ON @extschema@.part_config (partition_type);
 SELECT pg_catalog.pg_extension_config_dump('@extschema@.part_config'::regclass, '');
 
 
--- FK set deferrable because create_parent() & create_sub_parent() inserts to this table before part_config
 CREATE TABLE @extschema@.part_config_sub (
     sub_parent text
     , sub_control text NOT NULL
@@ -70,7 +69,7 @@ CREATE TABLE @extschema@.part_config_sub (
     , sub_maintenance_role TEXT DEFAULT current_user
     , CONSTRAINT part_config_sub_pkey PRIMARY KEY (sub_parent)
     , CONSTRAINT positive_premake_check CHECK (sub_premake > 0)
-);
+) DISTRIBUTED BY (sub_parent);
 SELECT pg_catalog.pg_extension_config_dump('@extschema@.part_config_sub'::regclass, '');
 
 -- Ensure the control column cannot be one of the additional constraint columns.
