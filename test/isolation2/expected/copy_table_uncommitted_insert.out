@@ -1,0 +1,53 @@
+CREATE TABLE public.race_src (id int, v text) DISTRIBUTED BY (id);
+CREATE TABLE
+CREATE TABLE public.race_dst (id int, v text) DISTRIBUTED BY (id);
+CREATE TABLE
+INSERT INTO public.race_src SELECT g, 'old' FROM generate_series(1, 10) g;
+INSERT 0 10
+
+1: SET statement_timeout = '10s';
+SET
+2: SET statement_timeout = '10s';
+SET
+
+1: BEGIN;
+BEGIN
+1: INSERT INTO public.race_src VALUES (50, 'new');
+INSERT 0 1
+
+2: BEGIN;
+BEGIN
+2&: LOCK TABLE public.race_src IN SHARE ROW EXCLUSIVE MODE;  <waiting ...>
+
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+LOCK TABLE
+2: DELETE FROM public.race_src WHERE (SELECT * FROM partman.__copy_table( 'public.race_src', 'public.race_dst', 'id, v', 'id >= 1 AND id < 100')) AND id >= 1 AND id < 100;
+DELETE 11
+2: COMMIT;
+COMMIT
+
+SELECT 'source' AS tbl, * FROM public.race_src UNION ALL SELECT 'destination', * FROM public.race_dst ORDER BY id;
+ tbl         | id | v   
+-------------+----+-----
+ destination | 1  | old 
+ destination | 2  | old 
+ destination | 3  | old 
+ destination | 4  | old 
+ destination | 5  | old 
+ destination | 6  | old 
+ destination | 7  | old 
+ destination | 8  | old 
+ destination | 9  | old 
+ destination | 10 | old 
+ destination | 50 | new 
+(11 rows)
+
+DROP TABLE public.race_src;
+DROP TABLE
+DROP TABLE public.race_dst;
+DROP TABLE
+
+1q: ... <quitting>
+2q: ... <quitting>

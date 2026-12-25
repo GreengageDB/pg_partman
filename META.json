@@ -11,7 +11,7 @@
     "prereqs": {
         "runtime": {
             "requires": {
-                "PostgreSQL": "14.0.0"
+                "PostgreSQL": "12.0.0"
             },
             "recommends": {
                 "pg_jobmon": "1.4.1"
@@ -28,11 +28,11 @@
     },
     "resources": {
         "bugtracker": {
-            "web": "https://github.com/pgpartman/pg_partman/issues"
+            "web": "https://github.com/GreengageDB/pg_partman/issues"
         },
         "repository": {
-            "url": "git://github.com/pgpartman/pg_partman.git" ,
-            "web": "https://github.com/pgpartman/pg_partman",
+            "url": "git://github.com/GreengageDB/pg_partman.git" ,
+            "web": "https://github.com/GreengageDB/pg_partman",
             "type": "git"
         }
     },

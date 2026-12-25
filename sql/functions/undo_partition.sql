@@ -63,6 +63,7 @@ v_time_encoder_safe             text;
 v_total                         bigint := 0;
 v_trig_name                     text;
 v_undo_count                    int := 0;
+v_filter                        text;
 
 BEGIN
 /*
@@ -70,6 +71,7 @@ BEGIN
  * Leaves old parent table as is and does not change name of new table.
  */
 
+PERFORM pg_advisory_xact_lock(hashtext('pg_partman partition_maintenance'));
 v_adv_lock := pg_try_advisory_xact_lock(hashtext('pg_partman undo_partition'));
 IF v_adv_lock = 'false' THEN
     RAISE NOTICE 'undo_partition already running.';
@@ -333,28 +335,37 @@ LOOP
 
             -- Get everything from the current child minimum up to the multiples of the given interval
             IF v_control_type = 'time' OR (v_control_type = 'id' AND v_epoch <> 'none') THEN
-                EXECUTE format('WITH move_data AS (
-                                        DELETE FROM %I.%I WHERE %s <= %L RETURNING %s )
-                                    INSERT INTO %I.%I (%5$s) SELECT %5$s FROM move_data'
-                    , v_parent_schema
-                    , v_child_table
+                v_filter := pg_catalog.format('%1$s <= %2$L'
                     , v_partition_expression
-                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count)
-                    , v_column_list
-                    , v_target_schema
-                    , v_target_tablename);
-            ELSIF (v_control_type IN ('text', 'uuid')) THEN
-                EXECUTE format('WITH move_data AS (
-                                        DELETE FROM %I.%I WHERE %s <= %s(%L) RETURNING %s )
-                                    INSERT INTO %I.%I (%6$s) SELECT %6$s FROM move_data'
+                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
+
+                EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_parent_schema, v_child_table);
+                EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
+                    (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                     , v_parent_schema
                     , v_child_table
+                    , pg_catalog.format('%I.%I', v_parent_schema, v_child_table)
+                    , pg_catalog.format('%I.%I', v_target_schema, v_target_tablename)
+                    , v_column_list
+                    , v_filter
+                    , v_filter);
+
+            ELSIF (v_control_type IN ('text', 'uuid')) THEN
+                v_filter := pg_catalog.format('%1$s <= %2$s(%3$L)'
                     , v_partition_expression
                     , v_time_encoder_safe
-                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count)
+                    , v_child_min_time + (v_batch_interval_time * v_inner_loop_count));
+
+                EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_parent_schema, v_child_table);
+                EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
+                    (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
+                    , v_parent_schema
+                    , v_child_table
+                    , pg_catalog.format('%I.%I', v_parent_schema, v_child_table)
+                    , pg_catalog.format('%I.%I', v_target_schema, v_target_tablename)
                     , v_column_list
-                    , v_target_schema
-                    , v_target_tablename);
+                    , v_filter
+                    , v_filter);
             END IF;
 
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
@@ -405,16 +416,20 @@ LOOP
             END IF;
 
             -- Get everything from the current child minimum up to the multiples of the given interval
-            EXECUTE format('WITH move_data AS (
-                                    DELETE FROM %I.%I WHERE %s <= %L RETURNING %s)
-                                  INSERT INTO %I.%I (%5$s) SELECT %5$s FROM move_data'
+            v_filter := pg_catalog.format('%1$s <= %2$L'
+                , v_partition_expression
+                , v_child_min_id + (v_batch_interval_id * v_inner_loop_count));
+
+            EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', v_parent_schema, v_child_table);
+            EXECUTE pg_catalog.format('DELETE FROM %1$I.%2$I WHERE
+                (select * from @extschema@.__copy_table(%3$L, %4$L, %5$L, %6$L)) and %7$s'
                 , v_parent_schema
                 , v_child_table
-                , v_partition_expression
-                , v_child_min_id + (v_batch_interval_id * v_inner_loop_count)
+                , pg_catalog.format('%I.%I', v_parent_schema, v_child_table)
+                , pg_catalog.format('%I.%I', v_target_schema, v_target_tablename)
                 , v_column_list
-                , v_target_schema
-                , v_target_tablename);
+                , v_filter
+                , v_filter);
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
             v_total := v_total + v_rowcount;
             v_child_loop_total := v_child_loop_total + v_rowcount;
@@ -439,6 +454,7 @@ END LOOP outer_child_loop;
 SELECT partition_tablename INTO v_child_table FROM @extschema@.show_partitions(p_parent_table, 'ASC', TRUE) LIMIT 1;
 
 IF v_child_table IS NULL THEN
+    DELETE FROM @extschema@.part_config_sub WHERE sub_parent = p_parent_table;
     DELETE FROM @extschema@.part_config WHERE parent_table = p_parent_table;
 
     -- Check if any other config entries still have this template table and don't remove if so

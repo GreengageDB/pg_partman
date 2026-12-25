@@ -8,6 +8,7 @@ ignore/*
 *.dylib
 sql/*.sql
 test/not_working_yet/*
+/test/isolation2_results/
 *.zip
 *.fuse*
 .DS_Store

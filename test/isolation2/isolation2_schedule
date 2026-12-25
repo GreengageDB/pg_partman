@@ -1,0 +1,10 @@
+test: maintenance_lock
+test: undo_maintenance_lock
+
+# tests which require global deadlock detector to be set
+test: gdd_prepare
+test: copy_table_race
+test: copy_table_uncommitted_insert
+test: gdd_end
+
+test: cleanup
