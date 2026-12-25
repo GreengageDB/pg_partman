@@ -62,6 +62,19 @@ pg_prove -d postgres -ovf test/test_ggdb/*.sql
 
 For most non-basic tests, there are prerequisites for the configuration in the test file header.
 
+### Isolation2 tests
+
+Run the isolation2 suite with `make isolationcheck`. The suite recreates the disposable `pg_partman_isolation2` database, as described in `test/isolation2/README.md`.
+
+The suite also has cluster-wide effects:
+
+- `gdd_prepare.sql` enables `gp_enable_global_deadlock_detector` with `ALTER SYSTEM`, and `gdd_end.sql` disables it with `ALTER SYSTEM`.
+- Each script restarts the coordinator once in immediate shutdown mode, so the suite restarts the coordinator twice and interrupts its active connections.
+- `gdd_end.sql` always sets GDD to `off`, regardless of its original value. Restore the previous setting manually after the test if necessary.
+- The scripts use a utility session on segment 0 and call `pg_ctl` against the coordinator data directory. Segment 0 must be able to access that directory and restart the coordinator process.
+
+Run the suite only on a disposable test cluster where these configuration changes and restarts are acceptable.
+
 ### Background worker tests
 
 All background worker tests require `pg_partman_bgw.interval` to be 10.
