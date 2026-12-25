@@ -18,6 +18,7 @@ BEGIN
         v_filter := ' WHERE ' || p_condition;
     END IF;
 
+    EXECUTE format('LOCK TABLE %1$s IN SHARE ROW EXCLUSIVE MODE', p_table_src);
     EXECUTE format('INSERT INTO %1$s (%2$s) %3$s SELECT %2$s FROM %4$s %5$s'
         , p_table_dst
         , p_column_list
