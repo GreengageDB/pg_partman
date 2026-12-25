@@ -1,0 +1,2 @@
+test: maintenance_lock
+test: cleanup

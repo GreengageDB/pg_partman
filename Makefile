@@ -33,6 +33,32 @@ EXTRA_CLEAN = sql/$(EXTENSION)--$(EXTVERSION).sql
 PGXS := $(shell $(PG_CONFIG) --pgxs)
 include $(PGXS)
 
+ISOLATION2_PATH ?= $(pgxsdir)/src/test/isolation2
+ISOLATION2_PATH := $(abspath $(ISOLATION2_PATH))
+ISOLATION2_OUT ?= $(CURDIR)/test/isolation2_results
+ISOLATION2_OUT := $(abspath $(ISOLATION2_OUT))
+ISOLATION2_TESTS ?=
+ISOLATION2_SCHEDULE = $(if $(strip $(ISOLATION2_TESTS)),$(ISOLATION2_OUT)/isolation2_schedule,$(CURDIR)/test/isolation2/isolation2_schedule)
+ISOLATION2_BINDIR = $(shell $(PG_CONFIG) --bindir)
+
+.PHONY: isolationcheck
+isolationcheck:
+	@if [ ! -x "$(ISOLATION2_PATH)/pg_isolation2_regress" ]; then \
+		echo "error: pg_isolation2_regress not found at $(ISOLATION2_PATH)/pg_isolation2_regress; set ISOLATION2_PATH to the Greengage isolation2 installation directory" >&2; \
+		exit 1; \
+	fi
+	@mkdir -p "$(ISOLATION2_OUT)"
+	@if [ -n "$(strip $(ISOLATION2_TESTS))" ]; then \
+		{ for test in $(ISOLATION2_TESTS); do echo "test: $$test"; done; echo 'test: cleanup'; } > "$(ISOLATION2_SCHEDULE)"; \
+	fi
+	@cd "$(ISOLATION2_PATH)" && ./pg_isolation2_regress \
+		--init-file="$(CURDIR)/test/isolation2/init_file" \
+		--inputdir="$(CURDIR)/test/isolation2" \
+		--outputdir="$(ISOLATION2_OUT)" \
+		--bindir="$(ISOLATION2_BINDIR)" \
+		--dbname="pg_partman_isolation2" \
+		--schedule="$(ISOLATION2_SCHEDULE)"
+
 .PHONY: lint # Lint the project
 lint: .pre-commit-config.yaml
 	@pre-commit run --show-diff-on-failure --color=always --all-files
