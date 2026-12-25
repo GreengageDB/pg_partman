@@ -7,7 +7,7 @@
 BEGIN;
 SELECT set_config('search_path','partman, public',false);
 
-SELECT plan(57);
+SELECT plan(58);
 CREATE SCHEMA partman_test;
 CREATE SCHEMA partman_retention_test;
 
@@ -51,6 +51,7 @@ SELECT ok(is_randomly_distributed('partman_test.id_taptest_table_p3000000020'), 
 SELECT ok(is_randomly_distributed('partman_test.id_taptest_table_p3000000030'), 'Check id_taptest_table_p3000000030 is randomly distributed');
 SELECT ok(is_randomly_distributed('partman_test.id_taptest_table_p3000000040'), 'Check id_taptest_table_p3000000040 is randomly distributed');
 SELECT has_table('partman_test', 'id_taptest_table_default', 'Check id_taptest_table_default exists');
+SELECT ok(is_randomly_distributed('partman_test.id_taptest_table_default'), 'Check id_taptest_table_default is randomly distributed');
 SELECT hasnt_table('partman_test', 'id_taptest_table_p3000000050', 'Check id_taptest_table_p3000000050 doesn''t exists yet');
 SELECT results_eq('SELECT relpersistence::text FROM pg_catalog.pg_class WHERE oid::regclass = ''partman_test.id_taptest_table_p3000000000''::regclass', ARRAY['u'], 'Check that id_taptest_table_p3000000000 is unlogged');
 SELECT results_eq('SELECT relpersistence::text FROM pg_catalog.pg_class WHERE oid::regclass = ''partman_test.id_taptest_table_p3000000010''::regclass', ARRAY['u'], 'Check that id_taptest_table_p3000000010 is unlogged');

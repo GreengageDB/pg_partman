@@ -33,6 +33,7 @@ v_control_type                  text;
 v_control_exact_type            text;
 v_datetime_string               text;
 v_default_partition             text;
+v_distribution                  text;
 v_higher_control_type           text;
 v_higher_parent_control         text;
 v_higher_parent_epoch           text;
@@ -101,9 +102,11 @@ END IF;
 SELECT n.nspname
     , c.relname
     , t.spcname
+    , pg_catalog.pg_get_table_distributedby(c.oid)
 INTO v_parent_schemaname
     , v_parent_tablename
     , v_parent_tablespace
+    , v_distribution
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
 LEFT OUTER JOIN pg_catalog.pg_tablespace t ON c.reltablespace = t.oid
@@ -191,7 +194,11 @@ END IF;
 IF p_template_table IS NULL THEN
     v_template_schema := '@extschema@';
     v_template_tablename := @extschema@.check_name_length('template_'||v_parent_schemaname||'_'||v_parent_tablename);
-    EXECUTE format('CREATE TABLE IF NOT EXISTS %I.%I (LIKE %I.%I)', v_template_schema, v_template_tablename, v_parent_schemaname, v_parent_tablename);
+    v_sql := format('CREATE TABLE IF NOT EXISTS %I.%I (LIKE %I.%I)', v_template_schema, v_template_tablename, v_parent_schemaname, v_parent_tablename);
+    IF v_distribution IS NOT NULL THEN
+        v_sql := v_sql || ' ' || v_distribution;
+    END IF;
+    EXECUTE v_sql;
 
     SELECT pg_get_userbyid(c.relowner) INTO v_parent_owner
     FROM pg_catalog.pg_class c
@@ -617,6 +624,9 @@ IF p_default_table THEN
         , v_parent_schemaname, v_default_partition, v_parent_schemaname, v_parent_tablename);
     IF v_parent_tablespace IS NOT NULL THEN
         v_sql := format('%s TABLESPACE %I ', v_sql, v_parent_tablespace);
+    END IF;
+    IF v_distribution IS NOT NULL THEN
+        v_sql := v_sql || ' ' || v_distribution;
     END IF;
     EXECUTE v_sql;
 

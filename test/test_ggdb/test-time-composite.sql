@@ -7,7 +7,7 @@
 BEGIN;
 SELECT set_config('search_path','partman, public',false);
 
-SELECT plan(75);
+SELECT plan(76);
 
 CREATE SCHEMA partman_test;
 
@@ -72,6 +72,8 @@ SELECT results_eq($$select * from check_dist_keys('partman_test.time_taptest_tab
 SELECT hasnt_table('partman_test', 'time_taptest_table_p'||to_char(CURRENT_TIMESTAMP-'5 days'::interval, 'YYYYMMDD'),
                    'Check time_taptest_table_p'||to_char(CURRENT_TIMESTAMP-'5 days'::interval, 'YYYYMMDD')||' does not exist');
 
+SELECT results_eq($$select * from check_dist_keys('partman_test.time_taptest_table_default')$$, ARRAY[3, 1],
+                  'Check time_taptest_table_default dist keys');
 SELECT is_empty('SELECT * FROM partman_test.time_taptest_table_default', 'Check that default table is empty.');
 SELECT results_eq('SELECT count(*)::int FROM partman_test.time_taptest_table', ARRAY[10], 'Check count from parent table');
 SELECT results_eq('SELECT count(*)::int FROM partman_test.time_taptest_table_p'||to_char(CURRENT_TIMESTAMP, 'YYYYMMDD'),
