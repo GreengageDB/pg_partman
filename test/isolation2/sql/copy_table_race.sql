@@ -17,7 +17,7 @@ INSERT INTO public.race_src SELECT g, 'old' FROM generate_series(1, 10) g;
 WHERE (select * from partman.__copy_table('public.race_src', 'public.race_dst', 'id, v', 'id >= 1 AND id < 100'))
   AND id >= 1 AND id < 100;
 
-3>: INSERT INTO public.race_src VALUES (50, 'new');
+3&: INSERT INTO public.race_src VALUES (50, 'new');
 
 1: COMMIT;
 2<:
@@ -25,9 +25,10 @@ WHERE (select * from partman.__copy_table('public.race_src', 'public.race_dst', 
 3<:
 
 SELECT 'source' AS tbl, * FROM public.race_src
+WHERE id = 50
 UNION ALL
-SELECT 'destination', * FROM public.race_dst WHERE v = 'new'
-ORDER BY tbl, id;
+SELECT 'destination', * FROM public.race_dst WHERE id = 50
+ORDER BY tbl;
 
 DROP TABLE public.race_src;
 DROP TABLE public.race_dst;
