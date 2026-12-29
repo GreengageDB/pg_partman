@@ -9,6 +9,8 @@ CREATE FUNCTION @extschema@.__copy_table(
     LANGUAGE plpgsql
     EXECUTE ON INITPLAN
     SET search_path = @extschema@, pg_catalog, pg_temp
+    -- Data movement must fail if RLS applies, preventing inconsistencies between copied and deleted rows.
+    SET row_security = off
 AS $$
 DECLARE
     v_filter text := '';
