@@ -228,6 +228,15 @@ LOOP
 
     EXIT outer_child_loop WHEN v_child_table IS NULL;
 
+    -- RLS must not make a non-empty partition appear empty.
+    IF pg_catalog.row_security_active(pg_catalog.format('%I.%I'
+        , v_parent_schema
+        , v_child_table)::regclass) THEN
+        RAISE EXCEPTION 'Cannot undo partition %.% while row-level security is active'
+            , v_parent_schema
+            , v_child_table;
+    END IF;
+
     IF v_jobmon_schema IS NOT NULL THEN
         v_step_id := add_step(v_job_id, format('Removing child partition: %s.%s', v_parent_schema, v_child_table));
     END IF;
