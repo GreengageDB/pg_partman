@@ -301,7 +301,8 @@ LOOP
             END IF;
         END IF; -- End retention schema if
 
-        -- If child table is a subpartition, remove it from part_config & part_config_sub (should cascade due to FK)
+        -- If child table is a subpartition, remove it from part_config & part_config_sub
+        DELETE FROM @extschema@.part_config_sub WHERE sub_parent = v_row.partition_schemaname ||'.'||v_row.partition_tablename;
         DELETE FROM @extschema@.part_config WHERE parent_table = v_row.partition_schemaname ||'.'||v_row.partition_tablename;
 
         v_drop_count := v_drop_count + 1;

@@ -15,6 +15,7 @@ ex_hint                         text;
 ex_message                      text;
 v_control                       text;
 v_control_type                  text;
+v_distribution                  text;
 v_exists                        text;
 v_id                            bigint;
 v_inherit_privileges            boolean;
@@ -68,10 +69,12 @@ SELECT n.nspname
     , c.relname
     , c.oid
     , t.spcname
+    , pg_catalog.pg_get_table_distributedby(c.oid)
 INTO v_parent_schema
     , v_parent_tablename
     , v_parent_oid
     , v_parent_tablespace
+    , v_distribution
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
 LEFT OUTER JOIN pg_catalog.pg_tablespace t ON c.reltablespace = t.oid
@@ -125,7 +128,7 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
     END IF;
 
     -- Same INCLUDING list is used in create_partition()
-    v_sql := format('CREATE TABLE %I.%I (LIKE %I.%I  INCLUDING COMMENTS INCLUDING COMPRESSION INCLUDING CONSTRAINTS INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING STATISTICS INCLUDING STORAGE) '
+    v_sql := pg_catalog.format('CREATE TABLE %I.%I (LIKE %I.%I  INCLUDING COMMENTS INCLUDING CONSTRAINTS INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING STATISTICS INCLUDING STORAGE INCLUDING ENCODING INCLUDING RELOPT INCLUDING AM) '
             , v_parent_schema
             , v_partition_name
             , v_parent_schema
@@ -133,6 +136,9 @@ FOREACH v_id IN ARRAY p_partition_ids LOOP
 
     IF v_parent_tablespace IS NOT NULL THEN
         v_sql := format('%s TABLESPACE %I ', v_sql, v_parent_tablespace);
+    END IF;
+    IF v_distribution IS NOT NULL THEN
+        v_sql := v_sql || ' ' || v_distribution;
     END IF;
 
     SELECT sub_partition_type, sub_control INTO v_sub_partition_type, v_sub_control

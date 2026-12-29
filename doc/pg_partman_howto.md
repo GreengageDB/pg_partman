@@ -689,6 +689,10 @@ You will need to update the `part_config` table to have the original table name.
 UPDATE partman.part_config SET parent_table = 'public.original_table', premake = 4 WHERE parent_table = 'public.new_partitioned_table';
 UPDATE 1
 ```
+For subpartitioned sets, also update the dependent subpartition configuration to use the original table name:
+```sql
+UPDATE partman.part_config_sub SET sub_parent = 'public.original_table' WHERE sub_parent = 'public.new_partitioned_table';
+```
 The next step, which is actually multiple steps in a single transaction, is the only outage of any significance that needs to be anticipated.
 
 1. BEGIN transaction

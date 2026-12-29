@@ -9,7 +9,7 @@
 BEGIN;
 SELECT set_config('search_path','partman, public',false);
 
-SELECT plan(323);
+SELECT plan(324);
 CREATE SCHEMA partman_test;
 
 CREATE TABLE partman_test.fk_test_reference (col2 text unique not null);
@@ -701,6 +701,8 @@ SELECT hasnt_table('partman_test', 'id_taptest_table_p60', 'Check id_taptest_tab
 SELECT is_empty('SELECT parent_table from part_config where parent_table = ''partman_test.id_taptest_table''',
     'Check that partman_test.id_taptest_table was removed from part_config');
 
+SELECT is_empty('SELECT sub_parent from part_config_sub where sub_parent = ''partman_test.id_taptest_table''', 
+    'Check that subpartition configuration was removed');
 
 SELECT hasnt_table('partman_test', 'template_id_taptest_table', 'Check that template table was removed');
 

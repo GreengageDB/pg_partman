@@ -11,6 +11,7 @@ repos:
       args: ['--fix=auto']
     - id: trailing-whitespace
       args: ['--markdown-linebreak-ext=md']
+      exclude: ^test/isolation2/expected/.*\.out$
 - repo: https://github.com/codespell-project/codespell
   rev: v2.4.1
   hooks:

@@ -74,6 +74,7 @@ BEGIN
  * For large partition sets, running analyze can cause maintenance to take longer than expected so is not done by default. Can set p_analyze to true to force analyze. Be aware that constraint exclusion may not work properly until an analyze on the partition set is run.
  */
 
+PERFORM pg_advisory_xact_lock(hashtext('pg_partman partition_maintenance'));
 v_adv_lock := pg_try_advisory_xact_lock(hashtext('pg_partman run_maintenance'));
 IF v_adv_lock = 'false' THEN
     RAISE NOTICE 'Partman maintenance already running.';

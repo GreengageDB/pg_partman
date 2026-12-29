@@ -40,6 +40,7 @@ Access method: heap
 
 If your trigger-based partition set happens to be managed by pg_partman version prior to 5.0.0, it is best to remove it from partman management. This can be done by deleting it from the `part_config` and `part_config_sub` tables (if sub-partitioned, ensure all child tables are removed as well). After it has been migrated to native partitioning, see the Migrating to pg_partman document mentioned above to return it to being managed by partman.
 ```sql
+DELETE FROM partman.part_config_sub WHERE sub_parent = 'partman_test.time_taptest_table';
 DELETE FROM partman.part_config WHERE parent_table = 'partman_test.time_taptest_table';
 ```
 

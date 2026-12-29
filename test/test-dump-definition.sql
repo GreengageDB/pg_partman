@@ -5,7 +5,11 @@ BEGIN;
 
 SELECT set_config('search_path','partman, public',false);
 
-SELECT plan(4);
+SELECT plan(6);
+SELECT is(pg_catalog.pg_get_table_distributedby('partman.part_config'::regclass),
+    'DISTRIBUTED BY (parent_table)', 'part_config is distributed by parent_table');
+SELECT is(pg_catalog.pg_get_table_distributedby('partman.part_config_sub'::regclass),
+    'DISTRIBUTED BY (sub_parent)', 'part_config_sub is distributed by sub_parent');
 CREATE SCHEMA partman_test;
 
 -- Sanity check that new features get add to definition dumping.

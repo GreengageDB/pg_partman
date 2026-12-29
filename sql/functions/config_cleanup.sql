@@ -58,6 +58,7 @@ IF p_template_table THEN
 END IF;
 
 IF p_config_table THEN
+    DELETE FROM @extschema@.part_config_sub WHERE sub_parent = p_parent_table;
     DELETE FROM @extschema@.part_config WHERE parent_table = p_parent_table;
     GET DIAGNOSTICS v_rowcount = ROW_COUNT;
     IF v_rowcount > 0 THEN

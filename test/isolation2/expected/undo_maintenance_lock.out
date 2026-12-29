@@ -1,0 +1,58 @@
+CREATE TABLE public.t2 (id bigint NOT NULL, v text) PARTITION BY RANGE (id) DISTRIBUTED BY (id);
+CREATE TABLE
+SELECT partman.create_parent('public.t2', 'id', '10');
+ create_parent 
+---------------
+ t             
+(1 row)
+INSERT INTO public.t2 SELECT g, 'x' FROM generate_series(1, 25) g;
+INSERT 0 25
+CREATE TABLE public.t2_undo (id bigint NOT NULL, v text) DISTRIBUTED BY (id);
+CREATE TABLE
+
+1: SET statement_timeout = '10s';
+SET
+2: SET statement_timeout = '10s';
+SET
+3: SET statement_timeout = '10s';
+SET
+
+1: BEGIN;
+BEGIN
+1: LOCK TABLE partman.part_config IN EXCLUSIVE MODE;
+LOCK TABLE
+
+2&: SELECT partman.undo_partition('public.t2', p_target_table := 'public.t2_undo');  <waiting ...>
+3&: SELECT partman.run_maintenance('public.t2');  <waiting ...>
+
+1: COMMIT;
+COMMIT
+2<:  <... completed>
+ undo_partition 
+----------------
+ (2,9)          
+(1 row)
+3<:  <... completed>
+ run_maintenance 
+-----------------
+                 
+(1 row)
+
+SELECT (SELECT count(*) FROM public.t2) AS source_rows, (SELECT count(*) FROM public.t2_undo) AS target_rows;
+ source_rows | target_rows 
+-------------+-------------
+ 16          | 9           
+(1 row)
+
+DELETE FROM partman.part_config WHERE parent_table = 'public.t2';
+DELETE 1
+DROP TABLE public.t2;
+DROP TABLE
+DROP TABLE public.t2_undo;
+DROP TABLE
+DROP TABLE partman.template_public_t2;
+DROP TABLE
+
+1q: ... <quitting>
+2q: ... <quitting>
+3q: ... <quitting>
